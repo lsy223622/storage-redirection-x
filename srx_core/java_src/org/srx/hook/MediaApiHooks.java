@@ -233,24 +233,15 @@ public final class MediaApiHooks extends Hooker {
     throw new FileNotFoundException("No item at " + uri);
   }
 
+  // 仅 openFile/openAssetFile 的第二参数为访问模式；openTypedAssetFile 第二参数为 MIME 过滤串且只读。
   private static boolean isWriteModeOpen(String methodName, Object[] actualArgs) {
-    if (!"openFile".equals(methodName) &&
-        !"openAssetFile".equals(methodName) &&
-        !"openTypedAssetFile".equals(methodName)) {
+    if (!"openFile".equals(methodName) && !"openAssetFile".equals(methodName))
       return false;
-    }
-    if (actualArgs == null)
+    if (actualArgs == null || actualArgs.length < 2 || !(actualArgs[1] instanceof String))
       return false;
-    for (Object arg : actualArgs) {
-      if (!(arg instanceof String))
-        continue;
-      String mode = (String) arg;
-      if (mode.indexOf('w') >= 0 || mode.indexOf('a') >= 0 ||
-          mode.indexOf('+') >= 0 || mode.indexOf('t') >= 0) {
-        return true;
-      }
-    }
-    return false;
+    String mode = (String) actualArgs[1];
+    return mode.indexOf('w') >= 0 || mode.indexOf('a') >= 0 ||
+        mode.indexOf('+') >= 0 || mode.indexOf('t') >= 0;
   }
 
   private static int depthOf(ThreadLocal<Integer> holder) {
