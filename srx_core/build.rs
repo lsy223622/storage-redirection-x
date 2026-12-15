@@ -41,6 +41,10 @@ fn main() {
         println!("cargo:rustc-link-arg={}", arg);
     }
 
+    // 拦截 cdylib 内注册的 pthread_key，在 dlclose 卸载前释放，防止残留悬空 TLS 析构器
+    println!("cargo:rustc-link-arg-cdylib=-Wl,--wrap=pthread_key_create");
+    println!("cargo:rustc-link-arg-cdylib=-Wl,--wrap=pthread_key_delete");
+
     println!("cargo:rerun-if-env-changed=SRX_BUILD_DEBUG");
 }
 
