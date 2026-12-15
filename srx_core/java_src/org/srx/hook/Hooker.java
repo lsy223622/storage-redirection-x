@@ -20,6 +20,7 @@ public class Hooker {
   private static int FILTER_LOG_COUNT;
   private static int INSTALL_LOG_COUNT;
 
+  private static final ThreadLocal<Integer> QUERY_DEPTH = new ThreadLocal<>();
   private static boolean shouldInstallMonitorHooks;
   public static native void refreshProviderLibraries();
   public static native void captureFuseCaller(int uid);
@@ -31,22 +32,46 @@ public class Hooker {
   private native boolean doUnhook(Member target);
 
   public Object callback(Object[] args) throws Throwable {
-    // 缩略图源查询或 MediaProvider 内部嵌套查询直接透传，避免重入与误杀内部行。
-    if (ThumbnailHooks.isResolvingThumbnailSource() || MediaApiHooks.isInternalCall())
+    // 缩略图源查询、内部嵌套查询或未受控调用方直接透传，避免重入与大游标开销。
+    int queryDepth = depthOf(QUERY_DEPTH);
+    if (ThumbnailHooks.isResolvingThumbnailSource() || MediaApiHooks.isInternalCall()
+        || FileMonitorHooks.isInsideProvider() || queryDepth > 0) {
       return callBackup(args);
+    }
     int callerUid = android.os.Binder.getCallingUid();
+    if (!isCallerControlled(callerUid))
+      return callBackup(args);
     Object[] actualArgs = unwrapArgs(args);
     logQueryArgs(this, actualArgs, callerUid);
-    ProjectionPatch projectionPatch = ProjectionPatch.apply(args, actualArgs);
     QueryIntent queryIntent = QueryIntent.from(actualArgs);
-    Object result = onMediaProviderQuery(this, args);
+    ProjectionPatch projectionPatch =
+        ProjectionPatch.apply(args, actualArgs, queryIntent.allowCallerOwnedPending);
+    QUERY_DEPTH.set(queryDepth + 1);
+    Object result;
+    try {
+      result = onMediaProviderQuery(this, args);
+    } finally {
+      if (queryDepth == 0)
+        QUERY_DEPTH.remove();
+      else
+        QUERY_DEPTH.set(queryDepth);
+    }
     if (result instanceof Cursor) {
-      return FilteringCursor.wrap((Cursor)result, callerUid,
+      android.content.ContentProvider provider =
+          (args != null && args.length > 0 && args[0] instanceof android.content.ContentProvider)
+              ? (android.content.ContentProvider) args[0]
+              : null;
+      return FilteringCursor.wrap((Cursor) result, provider, callerUid,
                                   projectionPatch.visibleColumns,
-                                  queryIntent.preserveMissingTargets);
+                                  queryIntent.allowCallerOwnedPending);
     }
     logQueryResult(result);
     return result;
+  }
+
+  private static int depthOf(ThreadLocal<Integer> holder) {
+    Integer depth = holder.get();
+    return depth == null ? 0 : depth;
   }
 
   // ContentProvider.attachInfo 的 hook 回调：记录真实 provider，再按原路径安装 query hook

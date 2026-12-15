@@ -1,11 +1,14 @@
 package org.srx.hook;
 
+import android.content.ContentProvider;
+import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.CancellationSignal;
 import android.os.Process;
 import android.util.Log;
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.lang.reflect.Method;
 import java.util.HashMap;
@@ -21,6 +24,19 @@ public final class MediaApiHooks extends Hooker {
   private static final ThreadLocal<Integer> MEDIA_API_DEPTH = new ThreadLocal<>();
   private static final ThreadLocal<Integer> PROVIDER_INTERNAL_DEPTH = new ThreadLocal<>();
   private static int DENIED_LOG_COUNT;
+  private static int READONLY_LOG_COUNT;
+
+  private static final class ItemMetadata {
+    final String path;
+    final String ownerPackage;
+    final boolean isPending;
+
+    ItemMetadata(String path, String ownerPackage, boolean isPending) {
+      this.path = path;
+      this.ownerPackage = ownerPackage;
+      this.isPending = isPending;
+    }
+  }
 
   private final String methodName;
 
@@ -37,39 +53,58 @@ public final class MediaApiHooks extends Hooker {
     return depthOf(MEDIA_API_DEPTH) > 0 || depthOf(PROVIDER_INTERNAL_DEPTH) > 0;
   }
 
+  static boolean isOwnedByCaller(Object receiver, int callerUid, String ownerPackage) {
+    if (ownerPackage == null || ownerPackage.isEmpty() || !(receiver instanceof ContentProvider))
+      return false;
+    Context context = ((ContentProvider) receiver).getContext();
+    if (context == null)
+      return false;
+    String[] packages = context.getPackageManager().getPackagesForUid(callerUid);
+    if (packages == null)
+      return false;
+    for (String pkg : packages) {
+      if (ownerPackage.equals(pkg))
+        return true;
+    }
+    return false;
+  }
+
+  // FileMonitorHooks 已先挂接 MediaProvider#openFile，由其转发到此完成统一拦截。
+  static void enforceOpenFile(Object receiver, Object[] rawArgs) throws FileNotFoundException {
+    int depth = depthOf(MEDIA_API_DEPTH);
+    if (depth > 0)
+      return;
+    int callerUid = Binder.getCallingUid();
+    if (callerUid < ANDROID_APP_UID_START || callerUid == Process.myUid()
+        || !Hooker.isCallerControlled(callerUid)) {
+      return;
+    }
+    MEDIA_API_DEPTH.set(depth + 1);
+    try {
+      checkAccess("openFile", receiver, unwrapArgs(rawArgs), callerUid);
+    } finally {
+      if (depth == 0)
+        MEDIA_API_DEPTH.remove();
+      else
+        MEDIA_API_DEPTH.set(depth);
+    }
+  }
+
   public Object mediaApiCallback(Object[] args) throws Throwable {
     int depth = depthOf(MEDIA_API_DEPTH);
     if (depth > 0)
       return callBackup(args);
 
     int callerUid = Binder.getCallingUid();
-    if (callerUid < ANDROID_APP_UID_START || callerUid == Process.myUid())
+    if (callerUid < ANDROID_APP_UID_START || callerUid == Process.myUid()
+        || !Hooker.isCallerControlled(callerUid)) {
       return callBackup(args);
+    }
 
     MEDIA_API_DEPTH.set(depth + 1);
     try {
-      Uri uri = firstUri(unwrapArgs(args));
-      if (uri == null || !isItemUri(uri))
-        return callBackup(args);
-
-      String path = resolveStoragePath(receiverFromArgs(args), mediaUriForLookup(uri));
-      if (path == null || path.isEmpty()) {
-        // 新建 IS_PENDING 行可能尚未落盘 _data，保留写打开交由 MediaProvider 校验。
-        if (isWriteModeOpen(methodName, args))
-          return callBackup(args);
-        if (Hooker.isCallerControlled(callerUid))
-          return denyAccess(methodName, uri, callerUid, "unresolved_hidden");
-        return callBackup(args);
-      }
-
-      String rewritten = Hooker.filterPath(path, callerUid, false);
-      if (Hooker.HIDDEN_ROW_SENTINEL.equals(rewritten) || "".equals(rewritten))
-        return denyAccess(methodName, uri, callerUid, "hidden_path");
-
-      if (isWriteModeOpen(methodName, args) && Hooker.isReadOnlyPath(path, callerUid)) {
-        logDenied(methodName, uri, callerUid, "readonly_write");
-        throw new SecurityException("Read-only redirected media: " + uri);
-      }
+      if (!checkAccess(methodName, receiverFromArgs(args), unwrapArgs(args), callerUid))
+        return null;
       return callBackup(args);
     } finally {
       if (depth == 0)
@@ -77,6 +112,41 @@ public final class MediaApiHooks extends Hooker {
       else
         MEDIA_API_DEPTH.set(depth);
     }
+  }
+
+  private static boolean checkAccess(
+      String methodName, Object receiver, Object[] actualArgs, int callerUid)
+      throws FileNotFoundException {
+    Uri uri = firstUri(actualArgs);
+    if (uri == null || !isItemUri(uri))
+      return true;
+
+    boolean isWrite = isWriteModeOpen(methodName, actualArgs);
+    ItemMetadata meta = resolveItemMetadata(receiver, mediaUriForLookup(uri));
+    if (meta == null || meta.path == null || meta.path.isEmpty()) {
+      // 新建 IS_PENDING 行可能尚未落盘 _data，保留写打开交由 MediaProvider 校验。
+      if (isWrite)
+        return true;
+      denyAccess(methodName, uri, callerUid, "unresolved_hidden");
+      return false;
+    }
+
+    if (isWrite && Hooker.isReadOnlyPath(meta.path, callerUid)) {
+      logReadOnly(methodName, uri, callerUid);
+      throw new FileNotFoundException("Read-only redirected media: " + uri);
+    }
+
+    String rewritten = Hooker.filterPath(meta.path, callerUid, false);
+    if (Hooker.HIDDEN_ROW_SENTINEL.equals(rewritten) || "".equals(rewritten)) {
+      // 调用方刚 insert 出来的待写入行允许继续写打开，由后续原生重定向写入沙盒。
+      if (isWrite && isOwnedByCaller(receiver, callerUid, meta.ownerPackage)
+          && (meta.isPending || !new File(meta.path).exists())) {
+        return true;
+      }
+      denyAccess(methodName, uri, callerUid, "hidden_path");
+      return false;
+    }
+    return true;
   }
 
   public Object providerInternalCallback(Object[] args) throws Throwable {
@@ -163,13 +233,15 @@ public final class MediaApiHooks extends Hooker {
     throw new FileNotFoundException("No item at " + uri);
   }
 
-  private static boolean isWriteModeOpen(String methodName, Object[] rawArgs) {
+  private static boolean isWriteModeOpen(String methodName, Object[] actualArgs) {
     if (!"openFile".equals(methodName) &&
         !"openAssetFile".equals(methodName) &&
         !"openTypedAssetFile".equals(methodName)) {
       return false;
     }
-    for (Object arg : unwrapArgs(rawArgs)) {
+    if (actualArgs == null)
+      return false;
+    for (Object arg : actualArgs) {
       if (!(arg instanceof String))
         continue;
       String mode = (String) arg;
@@ -241,12 +313,37 @@ public final class MediaApiHooks extends Hooker {
         .build();
   }
 
-  private static String resolveStoragePath(Object receiver, Uri uri) {
+  private static ItemMetadata resolveItemMetadata(Object receiver, Uri uri) {
     if (receiver == null || uri == null)
       return null;
     Method resolver = singleItemResolver(receiver.getClass());
     if (resolver == null)
       return null;
+    Cursor cursor = null;
+    try {
+      cursor = (Cursor) resolver.invoke(
+          receiver, uri, new String[] {"_data", "owner_package_name", "is_pending"},
+          null, null, (CancellationSignal) null);
+      if (cursor == null || !cursor.moveToFirst())
+        return null;
+      int pathCol = cursor.getColumnIndex("_data");
+      if (pathCol < 0)
+        pathCol = 0;
+      String path = cursor.isNull(pathCol) ? null : cursor.getString(pathCol);
+      int ownerCol = cursor.getColumnIndex("owner_package_name");
+      String owner = (ownerCol >= 0 && !cursor.isNull(ownerCol)) ? cursor.getString(ownerCol) : null;
+      int pendingCol = cursor.getColumnIndex("is_pending");
+      boolean isPending = pendingCol >= 0 && !cursor.isNull(pendingCol) && cursor.getLong(pendingCol) == 1L;
+      return new ItemMetadata(path, owner, isPending);
+    } catch (Throwable ignored) {
+      return resolveStoragePathOnly(receiver, resolver, uri);
+    } finally {
+      if (cursor != null)
+        cursor.close();
+    }
+  }
+
+  private static ItemMetadata resolveStoragePathOnly(Object receiver, Method resolver, Uri uri) {
     Cursor cursor = null;
     try {
       cursor = (Cursor) resolver.invoke(receiver, uri, new String[] {"_data"},
@@ -256,7 +353,8 @@ public final class MediaApiHooks extends Hooker {
       int column = cursor.getColumnIndex("_data");
       if (column < 0)
         column = 0;
-      return cursor.isNull(column) ? null : cursor.getString(column);
+      String path = cursor.isNull(column) ? null : cursor.getString(column);
+      return new ItemMetadata(path, null, false);
     } catch (Throwable ignored) {
       return null;
     } finally {
@@ -315,5 +413,13 @@ public final class MediaApiHooks extends Hooker {
     DENIED_LOG_COUNT++;
     Log.i("SRX", "java media api denied method=" + method +
                      " reason=" + reason + " caller_uid=" + callerUid + " uri=" + uri);
+  }
+
+  private static void logReadOnly(String method, Uri uri, int callerUid) {
+    if (READONLY_LOG_COUNT >= 32)
+      return;
+    READONLY_LOG_COUNT++;
+    Log.i("SRX", "java media api denied method=" + method +
+                     " reason=readonly_write caller_uid=" + callerUid + " uri=" + uri);
   }
 }

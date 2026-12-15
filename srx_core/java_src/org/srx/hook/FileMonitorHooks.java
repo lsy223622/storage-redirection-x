@@ -76,6 +76,10 @@ public final class FileMonitorHooks extends Hooker {
     if (!value) EVENTS.clear();
   }
 
+  static boolean isInsideProvider() {
+    return INSIDE_PROVIDER.get();
+  }
+
   private static synchronized Handler sender() {
     if (sender == null) {
       HandlerThread thread = new HandlerThread("srx-fuse-events");
@@ -364,15 +368,26 @@ public final class FileMonitorHooks extends Hooker {
     }
   }
 
-  // 只读目录中的已有文件仅允许只读打开，拒绝方式与系统无权访问时一致
+  // 只读目录中的已有文件仅允许只读打开，并协同 MediaApiHooks 拦截受控应用的直读打开。
   private Object guardedOpen(Object[] args) throws Throwable {
     int uid = Binder.getCallingUid();
-    String mode = (String) args[2];
-    if (uid == android.os.Process.myUid() || mode == null || mode.indexOf('w') < 0)
+    if (uid == android.os.Process.myUid() || INSIDE_PROVIDER.get())
       return callBackup(args);
-    for (String path : paths((Uri) args[1], null, 0)) {
-      if (isReadOnly(path, uid))
-        throw new java.io.FileNotFoundException("read-only: " + path);
+    MediaApiHooks.enforceOpenFile(provider, args);
+    String mode = (String) args[2];
+    if (mode == null
+        || (mode.indexOf('w') < 0 && mode.indexOf('a') < 0
+            && mode.indexOf('+') < 0 && mode.indexOf('t') < 0)) {
+      return callBackup(args);
+    }
+    INSIDE_PROVIDER.set(true);
+    try {
+      for (String path : paths((Uri) args[1], null, 0)) {
+        if (isReadOnly(path, uid))
+          throw new java.io.FileNotFoundException("read-only: " + path);
+      }
+    } finally {
+      INSIDE_PROVIDER.set(false);
     }
     return callBackup(args);
   }

@@ -8,10 +8,10 @@ final class QueryIntent {
   static final String QUERY_ARG_SQL_SELECTION = "android:query-arg-sql-selection";
   static final String QUERY_ARG_SQL_SELECTION_ARGS = "android:query-arg-sql-selection-args";
 
-  final boolean preserveMissingTargets;
+  final boolean allowCallerOwnedPending;
 
-  private QueryIntent(boolean preserveMissingTargets) {
-    this.preserveMissingTargets = preserveMissingTargets;
+  private QueryIntent(boolean allowCallerOwnedPending) {
+    this.allowCallerOwnedPending = allowCallerOwnedPending;
   }
 
   static QueryIntent from(Object[] args) {

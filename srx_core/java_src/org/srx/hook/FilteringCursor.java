@@ -1,5 +1,6 @@
 package org.srx.hook;
 
+import android.content.ContentProvider;
 import android.database.AbstractCursor;
 import android.database.Cursor;
 import java.util.ArrayList;
@@ -37,18 +38,25 @@ final class FilteringCursor extends AbstractCursor {
     this.visibleColumns = visibleColumns;
   }
 
-  static Cursor wrap(Cursor base, int callerUid, String[] visibleColumns,
-                     boolean preserveMissingTargets) {
+  static Cursor wrap(Cursor base, ContentProvider provider, int callerUid,
+                     String[] visibleColumns, boolean allowCallerOwnedPending) {
     if (base == null || base.isClosed())
       return base;
     int pathColumn = findPathColumn(base);
     int relativePathColumn = findColumnIgnoreCase(base, "relative_path");
     int bucketIdColumn = findColumnIgnoreCase(base, "bucket_id");
+    int ownerColumn = findColumnIgnoreCase(base, "owner_package_name");
+    int pendingColumn = findColumnIgnoreCase(base, "is_pending");
     int idColumn = findIdColumn(base);
     int count = safeCount(base);
     Hooker.logCursor("wrap", base, pathColumn, count, count, callerUid);
-    if (count <= 0)
-      return base;
+    if (count <= 0) {
+      return visibleColumns == null
+          ? base
+          : new FilteringCursor(base, new int[0], new String[0], -1,
+                                new String[0], -1, new String[0], -1,
+                                visibleColumns);
+    }
     boolean hideOpaqueRows = isAnyPublicMediaRootHidden(callerUid);
     if (pathColumn < 0 && relativePathColumn < 0 && bucketIdColumn < 0 &&
         hideOpaqueRows) {
@@ -73,9 +81,10 @@ final class FilteringCursor extends AbstractCursor {
         long id = readId(base, idColumn);
         if (pathColumn >= 0) {
           String path = base.getString(pathColumn);
+          boolean preserveMissing = allowCallerOwnedPending
+              && isCallerOwnedPendingRow(base, provider, callerUid, ownerColumn, pendingColumn);
           String rewritten = path == null ? null
-                              : Hooker.filterPath(path, callerUid,
-                                                  preserveMissingTargets);
+                              : Hooker.filterPath(path, callerUid, preserveMissing);
           if (Hooker.HIDDEN_ROW_SENTINEL.equals(rewritten) ||
               (rewritten != null && rewritten.length() == 0)) {
             Hooker.logFilter("filter", id, callerUid);
@@ -174,6 +183,14 @@ final class FilteringCursor extends AbstractCursor {
                                relativeRewrites, relativePathColumn,
                                bucketIdRewrites, bucketIdColumn,
                                visibleColumns);
+  }
+
+  private static boolean isCallerOwnedPendingRow(
+      Cursor cursor, ContentProvider provider, int callerUid,
+      int ownerColumn, int pendingColumn) {
+    if (readLong(cursor, pendingColumn, 0L) != 1L)
+      return false;
+    return MediaApiHooks.isOwnedByCaller(provider, callerUid, readString(cursor, ownerColumn));
   }
 
   private static int safeCount(Cursor cursor) {
