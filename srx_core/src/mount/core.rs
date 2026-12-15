@@ -319,6 +319,21 @@ impl MountPlanner {
         Ok(())
     }
 
+    pub(super) fn make_mount_private(&self, path: &str) {
+        let Ok(c_path) = CString::new(path) else {
+            return;
+        };
+        unsafe {
+            let _ = mount(
+                std::ptr::null(),
+                c_path.as_ptr(),
+                std::ptr::null(),
+                (MS_REC | MS_PRIVATE) as libc::c_ulong,
+                std::ptr::null(),
+            );
+        }
+    }
+
     pub(super) fn detach_mount(&self, target: &str) -> bool {
         let Ok(c_target) = CString::new(target) else {
             return false;

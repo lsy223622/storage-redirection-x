@@ -1,7 +1,8 @@
 use super::MountPlanner;
 use super::rules::{REAL_PATH_WILDCARD_EXPAND_LIMIT, has_path_wildcard, reduce_real_path_rules};
 use crate::domain::PathMapping;
-use crate::platform::{fs, paths};
+use crate::platform::{fs, module_paths, paths};
+use crate::redirect::policy;
 
 impl MountPlanner {
     pub fn apply_sdcard_redirect(
@@ -53,14 +54,21 @@ impl MountPlanner {
             android_path
         );
 
-        let real_storage_anchor = format!("/storage/.srx_anchor_{}", self.user_id);
+        // 将临时锚点置于 0700 的 /data/adb 模块私有目录下，避免在共享 /storage/ 暴露特征目录。
+        let anchor_root = format!("{}/.anchors", module_paths::MODULE_DIR);
+        let real_storage_anchor = format!("{}/u{}_p{}", anchor_root, self.user_id, unsafe {
+            libc::getpid()
+        });
         let mut is_real_storage_anchor_ready = false;
-        if self.ensure_directory_exists(&real_storage_anchor, false) {
+        if self.ensure_directory_exists(&anchor_root, false)
+            && self.ensure_directory_exists(&real_storage_anchor, false)
+        {
             for source_candidate in self.expand_storage_alias_paths(&storage_path) {
                 if !fs::is_directory(&source_candidate) {
                     continue;
                 }
                 if self.bind_mount(&source_candidate, &real_storage_anchor, true) {
+                    self.make_mount_private(&real_storage_anchor);
                     is_real_storage_anchor_ready = true;
                     log::info!(
                         "real storage anchored {} -> {}",
@@ -72,6 +80,7 @@ impl MountPlanner {
             }
         }
         if !is_real_storage_anchor_ready {
+            let _ = fs::remove_directory(&real_storage_anchor);
             log::warn!(
                 "real storage anchor failed, fallback to data/media: {}",
                 real_storage_anchor
@@ -81,8 +90,8 @@ impl MountPlanner {
         let cleanup_anchor = |ready: bool| {
             if ready {
                 self.detach_mount(&real_storage_anchor);
-                let _ = fs::remove_directory(&real_storage_anchor);
             }
+            let _ = fs::remove_directory(&real_storage_anchor);
         };
 
         let data_media_root = format!("/data/media/{}", self.user_id);
@@ -92,7 +101,6 @@ impl MountPlanner {
             return false;
         }
 
-        let android_source_path = format!("{}/Android", data_media_root);
         if !self.ensure_directory_exists(&resolved_target, false) {
             cleanup_anchor(is_real_storage_anchor_ready);
             log::error!("mkdir redirect failed: {}", resolved_target);
@@ -133,28 +141,16 @@ impl MountPlanner {
             return false;
         }
 
-        let mut is_android_restore_applied = false;
-        if !self.bind_mount_with_storage_aliases(
-            &android_source_path,
+        let mut restored_real_paths: Vec<String> = Vec::new();
+        if !self.restore_scoped_android_directories(
             &android_path,
-            true,
-            super::PrimaryMountFailure::AbortAll,
-            Some("android restore failed"),
-            Some("android alias restore failed"),
-            Some("android alias restore ok"),
-            Some(&mut is_android_restore_applied),
+            &data_media_root,
+            &mut restored_real_paths,
         ) {
             cleanup_anchor(is_real_storage_anchor_ready);
-            log::error!("android restore failed");
+            log::error!("scoped android restore failed");
             return false;
         }
-        if !is_android_restore_applied {
-            cleanup_anchor(is_real_storage_anchor_ready);
-            log::error!("android restore failed (no mount point)");
-            return false;
-        }
-
-        let mut restored_real_paths = vec![android_path];
         if !allowed_real_paths.is_empty() {
             let real_base_path = if is_real_storage_anchor_ready {
                 real_storage_anchor.as_str()
@@ -289,6 +285,91 @@ impl MountPlanner {
 
         log::info!("redirect done");
         true
+    }
+
+    // 仅恢复当前包与同共享 UID 成员包的 Android/{data,obb,media} 子树，防止跨包目录泄露。
+    fn restore_scoped_android_directories(
+        &self,
+        android_path: &str,
+        data_media_root: &str,
+        restored_real_paths: &mut Vec<String>,
+    ) -> bool {
+        if self.package_name.is_empty() || paths::has_unsafe_segments(&self.package_name) {
+            log::error!("invalid package name for scoped android restore");
+            return false;
+        }
+
+        let scoped_packages = self.collect_scoped_android_packages();
+        let categories = ["data", "obb", "media"];
+        let mut is_ok = true;
+
+        for category in categories {
+            let source_root = format!("{}/Android/{}", data_media_root, category);
+            let target_root = format!("{}/{}", android_path, category);
+            if !self.ensure_directory_exists(&target_root, true) {
+                log::error!("scoped android category mkdir failed: {}", target_root);
+                is_ok = false;
+                continue;
+            }
+
+            for pkg in &scoped_packages {
+                let source = format!("{}/{}", source_root, pkg);
+                let target = format!("{}/{}", target_root, pkg);
+                if !fs::is_directory(&source) {
+                    continue;
+                }
+                if !self.ensure_directory_exists(&target, true) {
+                    log::error!("scoped android target mkdir failed: {}", target);
+                    if pkg == &self.package_name && category == "data" {
+                        is_ok = false;
+                    }
+                    continue;
+                }
+
+                let mut is_mounted = false;
+                let bind_ok = self.bind_mount_with_storage_aliases(
+                    &source,
+                    &target,
+                    true,
+                    super::PrimaryMountFailure::StopCurrentTarget,
+                    None,
+                    Some("scoped android alias restore failed"),
+                    Some("scoped android alias restore ok"),
+                    Some(&mut is_mounted),
+                );
+                if !bind_ok || !is_mounted {
+                    log::error!(
+                        "scoped android restore failed pkg={} category={} src={} dst={}",
+                        pkg,
+                        category,
+                        source,
+                        target
+                    );
+                    if pkg == &self.package_name && category == "data" {
+                        is_ok = false;
+                    }
+                    continue;
+                }
+
+                restored_real_paths.push(target);
+                log::info!("scoped android restored pkg={} category={}", pkg, category);
+            }
+        }
+        is_ok
+    }
+
+    fn collect_scoped_android_packages(&self) -> Vec<String> {
+        policy::refresh_shared_uid_cache();
+        let mut packages = vec![self.package_name.clone()];
+        for member in policy::get_shared_group_members(&self.package_name) {
+            if !member.is_empty()
+                && !paths::has_unsafe_segments(&member)
+                && !packages.iter().any(|item| item == &member)
+            {
+                packages.push(member);
+            }
+        }
+        packages
     }
 
     pub fn apply_path_mappings_only(&mut self, path_mappings: &[PathMapping]) -> bool {
