@@ -31,8 +31,8 @@ public class Hooker {
   private native boolean doUnhook(Member target);
 
   public Object callback(Object[] args) throws Throwable {
-    // 缩略图源查询先保留索引原路径，再按请求身份执行一次重定向。
-    if (ThumbnailHooks.isResolvingThumbnailSource())
+    // 缩略图源查询或 MediaProvider 内部嵌套查询直接透传，避免重入与误杀内部行。
+    if (ThumbnailHooks.isResolvingThumbnailSource() || MediaApiHooks.isInternalCall())
       return callBackup(args);
     int callerUid = android.os.Binder.getCallingUid();
     Object[] actualArgs = unwrapArgs(args);
@@ -164,6 +164,7 @@ public class Hooker {
       if (!installQueryOn(c))
         logInstallWarn("java hook query still pending class=" + name);
       ThumbnailHooks.installOn(c);
+      MediaApiHooks.installOn(c);
     }
     if (!matchedMediaProvider)
       logInstallInfo("java hook attachInfo skip provider=" + clazz.getName() +
@@ -326,6 +327,8 @@ public class Hooker {
   static native String resolveRedirectPath(String path, int callerUid);
   // 路径为调用方只读规则内真实存在的文件且未被映射改走时返回 true
   static native boolean isReadOnlyPath(String path, int callerUid);
+  // 调用方 UID 对应任一非系统代写应用已启用重定向时返回 true
+  static native boolean isCallerControlled(int callerUid);
 
   static void logCursor(String stage, Cursor cursor, int pathColumn,
                         int before, int after, int callerUid) {

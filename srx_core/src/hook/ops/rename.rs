@@ -140,28 +140,30 @@ pub unsafe extern "C" fn hooked_renameat2(
                 return call_original(oldpath, newpath);
             }
 
-            let old_text = c_str_to_string(oldpath);
-            let new_text = c_str_to_string(newpath);
+            let raw_old = c_str_to_string(oldpath);
+            let raw_new = c_str_to_string(newpath);
+            let old_text = path_utils::resolve_path_for_dirfd(olddirfd, &raw_old);
+            let new_text = path_utils::resolve_path_for_dirfd(newdirfd, &raw_new);
 
-            if !old_text.starts_with('/') {
+            if old_text.is_empty() {
                 diagnostic::log_relative_path_bypass(
                     hub,
                     "renameat2-old",
                     olddirfd,
-                    &old_text,
+                    &raw_old,
                     flags as i32,
                 );
             }
-            if !new_text.starts_with('/') {
+            if new_text.is_empty() {
                 diagnostic::log_relative_path_bypass(
                     hub,
                     "renameat2-new",
                     newdirfd,
-                    &new_text,
+                    &raw_new,
                     flags as i32,
                 );
             }
-            if !old_text.starts_with('/') || !new_text.starts_with('/') {
+            if old_text.is_empty() || new_text.is_empty() {
                 return call_original(oldpath, newpath);
             }
 

@@ -91,6 +91,24 @@ pub(crate) fn is_readonly_path_for_caller(path: &str, caller_uid: i32) -> bool {
     path_exists_by_syscall(path)
 }
 
+// 调用方 UID 所属任一非系统代写应用已启用重定向时返回 true，供未知 URI 失败关闭判定。
+pub(crate) fn is_caller_controlled(caller_uid: i32) -> bool {
+    crate::hook::refresh_runtime_config_throttled();
+    if caller_uid < 10_000 {
+        return false;
+    }
+    let mut packages = policy::get_packages_for_uid(caller_uid);
+    if packages.is_empty() {
+        policy::refresh_shared_uid_cache();
+        packages = policy::get_packages_for_uid(caller_uid);
+    }
+    let config = SettingsHub::instance();
+    packages
+        .into_iter()
+        .filter(|pkg| !pkg.is_empty() && !policy::is_system_writer_package(pkg))
+        .any(|pkg| config.should_redirect(&pkg, caller_uid))
+}
+
 // 旧扫描广播没有发送方身份，只接受唯一命中映射请求路径的应用，并换算到本进程所在用户
 fn infer_caller_by_mapping_path(path: &str) -> Option<(String, i32)> {
     let self_uid = unsafe { libc::getuid() } as i32;

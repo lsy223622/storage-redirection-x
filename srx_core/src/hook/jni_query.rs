@@ -4,6 +4,6 @@ mod rewrite;
 mod types;
 
 pub(crate) use rewrite::{
-    is_readonly_path_for_caller, resolve_redirect_target_for_caller,
+    is_caller_controlled, is_readonly_path_for_caller, resolve_redirect_target_for_caller,
     rewrite_cursor_storage_path_for_caller,
 };

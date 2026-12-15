@@ -2,7 +2,7 @@
 
 use super::lsplant;
 use crate::hook::{
-    is_readonly_path_for_caller, resolve_redirect_target_for_caller,
+    is_caller_controlled, is_readonly_path_for_caller, resolve_redirect_target_for_caller,
     rewrite_cursor_storage_path_for_caller,
 };
 use crate::zygisk::jni::{
@@ -28,6 +28,8 @@ const RESOLVE_REDIRECT_PATH_NAME: &[u8] = b"resolveRedirectPath\0";
 const RESOLVE_REDIRECT_PATH_SIG: &[u8] = b"(Ljava/lang/String;I)Ljava/lang/String;\0";
 const IS_READONLY_PATH_NAME: &[u8] = b"isReadOnlyPath\0";
 const IS_READONLY_PATH_SIG: &[u8] = b"(Ljava/lang/String;I)Z\0";
+const IS_CALLER_CONTROLLED_NAME: &[u8] = b"isCallerControlled\0";
+const IS_CALLER_CONTROLLED_SIG: &[u8] = b"(I)Z\0";
 
 unsafe extern "C" fn refresh_provider_libraries(_env: *mut JNIEnv, _class: jclass) {
     crate::hook::refresh_provider_libraries();
@@ -85,6 +87,11 @@ pub fn init(env: *mut JNIEnv, hooker_class: jclass) -> bool {
             name: IS_READONLY_PATH_NAME.as_ptr() as *mut _,
             signature: IS_READONLY_PATH_SIG.as_ptr() as *mut _,
             fnPtr: is_readonly_path as *mut _,
+        },
+        JNINativeMethod {
+            name: IS_CALLER_CONTROLLED_NAME.as_ptr() as *mut _,
+            signature: IS_CALLER_CONTROLLED_SIG.as_ptr() as *mut _,
+            fnPtr: is_caller_controlled_jni as *mut _,
         },
     ];
     if !register_natives(env, hooker_class, &methods) {
@@ -186,6 +193,18 @@ unsafe extern "C" fn is_readonly_path(
     }
     let original = crate::zygisk::jni::get_jstring_utf8(env, path);
     if is_readonly_path_for_caller(&original, caller_uid) {
+        jni_sys::JNI_TRUE
+    } else {
+        jni_sys::JNI_FALSE
+    }
+}
+
+unsafe extern "C" fn is_caller_controlled_jni(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    caller_uid: jni_sys::jint,
+) -> jni_sys::jboolean {
+    if is_caller_controlled(caller_uid) {
         jni_sys::JNI_TRUE
     } else {
         jni_sys::JNI_FALSE

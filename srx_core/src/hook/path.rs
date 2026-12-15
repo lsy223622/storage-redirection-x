@@ -37,7 +37,11 @@ pub fn resolve_path_for_dirfd(dirfd: i32, pathname: &str) -> String {
         return paths::normalize(pathname);
     }
 
-    let dirfd_path = resolve_dirfd_path(dirfd);
+    let dirfd_path = if dirfd == AT_FDCWD {
+        current_working_dir()
+    } else {
+        resolve_dirfd_path(dirfd)
+    };
     if dirfd_path.is_empty() || !dirfd_path.starts_with('/') {
         return String::new();
     }
@@ -48,6 +52,16 @@ pub fn resolve_path_for_dirfd(dirfd: i32, pathname: &str) -> String {
     }
     merged.push_str(pathname);
     paths::normalize(&merged)
+}
+
+fn current_working_dir() -> String {
+    let mut buffer = [0u8; libc::PATH_MAX as usize + 1];
+    let ptr = unsafe { libc::getcwd(buffer.as_mut_ptr() as *mut _, buffer.len() - 1) };
+    if ptr.is_null() {
+        return String::new();
+    }
+    let len = buffer.iter().position(|&b| b == 0).unwrap_or(0);
+    String::from_utf8_lossy(&buffer[..len]).to_string()
 }
 
 pub fn is_storage_path_fast(pathname: &str) -> bool {
