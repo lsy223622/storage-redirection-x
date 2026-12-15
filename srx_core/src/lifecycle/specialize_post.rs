@@ -18,8 +18,8 @@ impl RuntimeFlow {
     pub fn post_app_specialize(&mut self, _args: *const abi::AppSpecializeArgs) -> bool {
         let mount_socket = self.companion_socket.take();
         let perf_started_ms = monotonic_ms();
-        if !self.is_system_writer_hook_redirect && !self.should_keep_module_loaded {
-            Logger::disable_private_socket();
+        if self.is_system_writer_hook_redirect || self.should_keep_module_loaded {
+            Logger::enable_private_socket();
         }
         if self.should_install_fuse_fixer {
             crate::hook::install_fuse_fixer_hook();

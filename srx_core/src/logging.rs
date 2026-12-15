@@ -38,7 +38,7 @@ static LOG_INIT: Once = Once::new();
 static LOG_ADAPTER: LogAdapter = LogAdapter;
 static PRIVATE_LOG_SOCKET: OnceLock<Option<PrivateLogSocket>> = OnceLock::new();
 static PRIVATE_LOG_SOCKET_NAME: OnceLock<Vec<u8>> = OnceLock::new();
-static PRIVATE_SOCKET_DISABLED: AtomicBool = AtomicBool::new(false);
+static PRIVATE_SOCKET_ENABLED: AtomicBool = AtomicBool::new(false);
 
 struct LogAdapter;
 
@@ -57,14 +57,15 @@ impl Logger {
         private_log_socket_name();
     }
 
-    // 普通应用降权后禁止访问 srx_logd，避免 appdomain 需要向 root 域发送 socket 权限
-    pub fn disable_private_socket() {
-        PRIVATE_SOCKET_DISABLED.store(true, Ordering::Release);
-        Self::shutdown();
+    // 仅在伴生进程及常驻系统代写进程降权后启用私有日志 socket，
+    // 避免 zygote/app_zygote 读 /proc/self/attr/current 或普通 appdomain 访问 srx_logd。
+    pub fn enable_private_socket() {
+        PRIVATE_SOCKET_ENABLED.store(true, Ordering::Release);
     }
 
-    // 关闭私有日志 socket 并清空句柄，避免 dlclose 卸载后残留打开的 fd
+    // 关闭私有日志 socket 并清空句柄，避免卸载后残留打开的 fd
     pub fn shutdown() {
+        PRIVATE_SOCKET_ENABLED.store(false, Ordering::Release);
         if let Some(Some(socket)) = PRIVATE_LOG_SOCKET.get() {
             let fd = socket.fd.swap(-1, Ordering::AcqRel);
             if fd >= 0 {
@@ -308,11 +309,7 @@ pub fn write_log(level: Level, tag: &str, message: &str) {
 }
 
 fn private_log_socket() -> Option<&'static PrivateLogSocket> {
-    if PRIVATE_SOCKET_DISABLED.load(Ordering::Acquire) {
-        return None;
-    }
-    // zygote 阶段禁止创建私有 socket，避免子进程继承未完成的日志通道
-    if PRIVATE_LOG_SOCKET.get().is_none() && is_zygote_selinux_context() {
+    if !PRIVATE_SOCKET_ENABLED.load(Ordering::Acquire) {
         return None;
     }
     PRIVATE_LOG_SOCKET
@@ -331,12 +328,6 @@ fn private_log_socket_name() -> Option<&'static [u8]> {
         return None;
     }
     Some(PRIVATE_LOG_SOCKET_NAME.get_or_init(|| name.as_bytes().to_vec()))
-}
-
-fn is_zygote_selinux_context() -> bool {
-    std::fs::read_to_string("/proc/self/attr/current")
-        .map(|context| context.contains("zygote"))
-        .unwrap_or(false)
 }
 
 fn should_write_android_log(level: Level) -> bool {

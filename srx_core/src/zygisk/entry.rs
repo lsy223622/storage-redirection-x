@@ -120,6 +120,7 @@ pub unsafe extern "C" fn zygisk_companion_entry(client: libc::c_int) {
 
 unsafe fn companion_entry_impl(client: libc::c_int) {
     Logger::init(None);
+    Logger::enable_private_socket();
     let api_level = platform::android_api_level();
     if api_level < platform::MIN_SUPPORTED_API_LEVEL {
         log::info!(
