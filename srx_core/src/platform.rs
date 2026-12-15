@@ -4,7 +4,7 @@ pub mod gnu_debugdata;
 pub mod linker;
 pub mod module_paths;
 pub mod paths;
-mod tls_cleanup;
+pub mod tls_cleanup;
 pub mod unique_fd;
 
 pub const ANDROID_USER_ID_OFFSET: i32 = 100000;

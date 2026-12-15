@@ -14,7 +14,8 @@ const MOUNT_RESULT_TIMEOUT_SEC: u64 = 3;
 const POST_SPECIALIZE_SLOW_MS: i64 = 20;
 
 impl RuntimeFlow {
-    pub fn post_app_specialize(&mut self, _args: *const abi::AppSpecializeArgs) {
+    // 返回 true 表示当前进程即将卸载模块，应在回调返回前清理本库注册的 TLS key。
+    pub fn post_app_specialize(&mut self, _args: *const abi::AppSpecializeArgs) -> bool {
         let mount_socket = self.companion_socket.take();
         let perf_started_ms = monotonic_ms();
         if !self.is_system_writer_hook_redirect && !self.should_keep_module_loaded {
@@ -27,7 +28,7 @@ impl RuntimeFlow {
         if self.should_skip_post_work {
             log_post_perf(self, "skip", 0, 0, perf_started_ms);
             Logger::shutdown();
-            return;
+            return !self.should_keep_module_loaded;
         }
 
         if !self.should_redirect && !self.should_monitor {
@@ -35,8 +36,9 @@ impl RuntimeFlow {
             // 仅装监视桥的 Provider 进程会常驻，日志 socket 关闭后不会重建
             if !self.should_keep_module_loaded {
                 Logger::shutdown();
+                return true;
             }
-            return;
+            return false;
         }
 
         let mut mount_wait_ms = 0;
@@ -71,7 +73,9 @@ impl RuntimeFlow {
 
         if !self.is_system_writer_hook_redirect && !self.should_keep_module_loaded {
             Logger::shutdown();
+            return true;
         }
+        false
     }
 }
 

@@ -156,8 +156,13 @@ unsafe extern "C" fn post_app_specialize(
         return;
     }
     let flow_lock = &*(impl_ptr as *const Mutex<RuntimeFlow>);
-    if let Ok(mut flow) = flow_lock.lock() {
-        flow.post_app_specialize(args);
+    let should_cleanup_tls = if let Ok(mut flow) = flow_lock.lock() {
+        flow.post_app_specialize(args)
+    } else {
+        false
+    };
+    if should_cleanup_tls {
+        platform::tls_cleanup::cleanup_tracked_tls_keys();
     }
 }
 
@@ -175,10 +180,11 @@ unsafe extern "C" fn pre_server_specialize(
     }
 }
 
-// system_server specialize 后关闭日志 socket，避免 dlclose 后句柄残留
+// system_server specialize 后关闭日志 socket，避免卸载后句柄与 TLS key 残留
 unsafe extern "C" fn post_server_specialize(
     _impl_ptr: *mut std::ffi::c_void,
     _args: *const ServerSpecializeArgs,
 ) {
     Logger::shutdown();
+    platform::tls_cleanup::cleanup_tracked_tls_keys();
 }

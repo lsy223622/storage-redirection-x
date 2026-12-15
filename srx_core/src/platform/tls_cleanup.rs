@@ -63,7 +63,8 @@ fn untrack_key(raw_key: i32) {
     }
 }
 
-extern "C" fn cleanup_tracked_tls_keys() {
+// 幂等释放本动态库注册的全部 TLS key；既在 .fini_array 触发，也供无 .fini_array 卸载器在退出前显式调用。
+pub extern "C" fn cleanup_tracked_tls_keys() {
     for slot in &TRACKED_KEYS {
         let key = slot.swap(EMPTY_SLOT, Ordering::AcqRel);
         if key < 0 {
