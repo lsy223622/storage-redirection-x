@@ -8,7 +8,7 @@ use std::io;
 use std::mem;
 
 // 与模块侧 module_paths::LOGD_SOCKET_NAME_FILE 一致，由 post-fs-data 每次开机随机生成
-const SOCKET_NAME_FILE: &str = "/dev/srx_config/.logd_socket";
+const SOCKET_NAME_FILE: &str = "/data/adb/modules/storage.redirect.x/logs/.logd_socket";
 const SOCKET_RECV_BUFFER_BYTES: libc::c_int = 512 * 1024;
 
 pub(crate) fn bind_log_socket() -> io::Result<i32> {

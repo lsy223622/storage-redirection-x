@@ -1,114 +1,50 @@
-use crate::platform::{module_paths, paths};
-use libc::{O_CLOEXEC, O_CREAT, O_EXCL, O_WRONLY, open, stat};
-use std::ffi::CString;
-use std::fs;
+use super::dirfd;
+use crate::platform::paths;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const FNV_OFFSET_BASIS: u64 = 1469598103934665603;
 const FNV_PRIME: u64 = 1099511628211;
 const FINGERPRINT_SLOW_MS: i64 = 10;
 
+static LAST_LOGGED_SUMMARY_FP: AtomicU64 = AtomicU64::new(0);
+
 pub fn compute_config_fingerprint(config_dir: &str) -> u64 {
     let started_ms = paths::monotonic_ms();
     let mut hash = FNV_OFFSET_BASIS;
     hash = fnv_update_str(hash, "srx_config_v2");
-    hash = add_file_stat(hash, &format!("{}/global.json", config_dir));
+    hash = add_stat_entry(hash, "global.json", dirfd::stat_config_file(config_dir, "global.json"));
 
-    let apps_dir = format!("{}/apps", config_dir);
-    let Ok(dir_entries) = fs::read_dir(&apps_dir) else {
+    let Some(mut file_names) = dirfd::list_app_json_names(config_dir) else {
         hash = fnv_update_str(hash, "apps_dir_missing");
         log_config_fingerprint_perf(config_dir, 0, started_ms, hash);
         return hash;
     };
 
-    let mut config_paths: Vec<String> = Vec::new();
-    for entry in dir_entries.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if !name_str.ends_with(".json") {
-            continue;
-        }
-        config_paths.push(format!("{}/{}", apps_dir, name_str));
-    }
-
-    config_paths.sort();
-    hash = fnv_update_u64(hash, config_paths.len() as u64);
-    let app_count = config_paths.len();
-    for path in config_paths {
-        hash = add_file_stat(hash, &path);
+    file_names.sort();
+    hash = fnv_update_u64(hash, file_names.len() as u64);
+    let app_count = file_names.len();
+    for file_name in &file_names {
+        let stat_entry = dirfd::stat_app_file(config_dir, file_name);
+        hash = add_stat_entry(hash, file_name, stat_entry);
     }
 
     log_config_fingerprint_perf(config_dir, app_count, started_ms, hash);
     hash
 }
 
-// marker 文件 O_EXCL 成功即首次出现，用于一次性输出摘要日志
+// 进程内按指纹去重摘要日志，避免 zygote 向模块 logs 目录写入 marker 文件。
 pub fn should_log_config_summary_once(config_dir: &str) -> bool {
     let fingerprint = compute_config_fingerprint(config_dir);
-    let _ = fs::create_dir_all(module_paths::LOG_DIR);
-
-    if let Ok(entries) = fs::read_dir(module_paths::LOG_DIR) {
-        let mut marker_paths = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.starts_with("config_") || !name.ends_with(".marker") {
-                continue;
-            }
-            marker_paths.push(format!("{}/{}", module_paths::LOG_DIR, name));
-        }
-
-        const MAX_MARKERS: usize = 8;
-        if marker_paths.len() > MAX_MARKERS {
-            marker_paths.sort();
-            let remove_count = marker_paths.len() - MAX_MARKERS;
-            for path in marker_paths.iter().take(remove_count) {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-
-    let marker_path = format!(
-        "{}/config_{}.marker",
-        module_paths::LOG_DIR,
-        format_fingerprint_hex(fingerprint)
-    );
-
-    let Ok(c_path) = CString::new(marker_path) else {
-        return true;
-    };
-    let fd = unsafe {
-        open(
-            c_path.as_ptr(),
-            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
-            0o600,
-        )
-    };
-    if fd >= 0 {
-        unsafe { libc::close(fd) };
-        return true;
-    }
-    if last_errno() == libc::EEXIST {
-        return false;
-    }
-    true
+    let previous = LAST_LOGGED_SUMMARY_FP.swap(fingerprint, Ordering::AcqRel);
+    previous != fingerprint
 }
 
-fn add_file_stat(mut hash: u64, path: &str) -> u64 {
-    let Ok(c_path) = CString::new(path) else {
-        hash = fnv_update_str(hash, path);
-        hash = fnv_update_u64(hash, 0);
-        return hash;
+fn add_stat_entry(mut hash: u64, key: &str, st: Option<libc::stat>) -> u64 {
+    hash = fnv_update_str(hash, key);
+    let Some(st) = st else {
+        return fnv_update_u64(hash, 0);
     };
 
-    let mut st = std::mem::MaybeUninit::<stat>::uninit();
-    let ret = unsafe { libc::stat(c_path.as_ptr(), st.as_mut_ptr()) };
-    if ret != 0 {
-        hash = fnv_update_str(hash, path);
-        hash = fnv_update_u64(hash, 0);
-        return hash;
-    }
-
-    let st = unsafe { st.assume_init() };
-    hash = fnv_update_str(hash, path);
     hash = fnv_update_i64(hash, st.st_mtime);
     hash = fnv_update_i64(hash, st.st_mtime_nsec);
     hash = fnv_update_i64(hash, st.st_size);
@@ -136,10 +72,6 @@ fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
-fn format_fingerprint_hex(value: u64) -> String {
-    format!("{:016x}", value)
-}
-
 fn log_config_fingerprint_perf(config_dir: &str, app_count: usize, started_ms: i64, hash: u64) {
     let elapsed_ms = paths::monotonic_ms().saturating_sub(started_ms);
     if elapsed_ms >= FINGERPRINT_SLOW_MS || app_count >= 100 {
@@ -151,8 +83,4 @@ fn log_config_fingerprint_perf(config_dir: &str, app_count: usize, started_ms: i
             hash
         );
     }
-}
-
-fn last_errno() -> i32 {
-    unsafe { *libc::__errno() }
 }

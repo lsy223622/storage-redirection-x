@@ -1,6 +1,6 @@
-use super::{SettingsHub, SettingsState};
+use super::{SettingsHub, SettingsState, dirfd};
 use crate::platform::paths;
-use std::fs;
+use std::fs::File;
 use std::io::Read;
 use std::sync::atomic::Ordering;
 
@@ -185,18 +185,22 @@ impl SettingsHub {
 }
 
 fn is_config_dir_ready(config_dir: &str) -> bool {
-    fs::metadata(format!("{}/{}", config_dir, APPS_CONFIG_DIR))
-        .map(|metadata| metadata.is_dir())
-        .unwrap_or(false)
+    dirfd::is_apps_dir_ready(config_dir)
 }
 
 fn load_global_config(state: &mut SettingsState) -> bool {
-    let global_path = format!("{}/{}", state.config_dir, GLOBAL_CONFIG_FILE);
     let mut is_too_large = false;
-    let content = read_file(&global_path, &mut is_too_large);
+    let content = read_open_file(
+        dirfd::open_config_file(&state.config_dir, GLOBAL_CONFIG_FILE),
+        &mut is_too_large,
+    );
 
     if is_too_large {
-        log::warn!("global config too large, ignored: {}", global_path);
+        log::warn!(
+            "global config too large, ignored: {}/{}",
+            state.config_dir,
+            GLOBAL_CONFIG_FILE
+        );
         state.is_file_monitor_enabled = false;
         state.is_fuse_fixer_enabled = false;
         return false;
@@ -234,13 +238,13 @@ fn load_app_config(state: &mut SettingsState, package_name: &str) -> bool {
         return false;
     }
 
-    let app_path = format!(
-        "{}/{}/{}.json",
-        state.config_dir, APPS_CONFIG_DIR, package_name
-    );
-    let is_existing = fs::metadata(&app_path).is_ok();
+    let file_name = format!("{}.json", package_name);
+    let is_existing = dirfd::stat_app_file(&state.config_dir, &file_name).is_some();
     let mut is_too_large = false;
-    let content = read_file(&app_path, &mut is_too_large);
+    let content = read_open_file(
+        dirfd::open_app_file(&state.config_dir, &file_name),
+        &mut is_too_large,
+    );
     if content.is_empty() {
         if is_too_large {
             log::warn!("app config too large, ignored: {}", package_name);
@@ -267,53 +271,39 @@ fn load_app_config(state: &mut SettingsState, package_name: &str) -> bool {
 
 fn get_app_config_files(state: &SettingsState) -> Vec<String> {
     let started_ms = paths::monotonic_ms();
-    let mut packages = Vec::new();
     let apps_dir = format!("{}/{}", state.config_dir, APPS_CONFIG_DIR);
-
-    let entries = match fs::read_dir(&apps_dir) {
-        Ok(entries) => entries,
-        Err(_) => {
-            if state.should_log_summary {
-                log::debug!("app config dir missing: {}", apps_dir);
-            }
-            log_app_scan_perf(&apps_dir, 0, started_ms);
-            return packages;
+    let Some(file_names) = dirfd::list_app_json_names(&state.config_dir) else {
+        if state.should_log_summary {
+            log::debug!("app config dir missing: {}", apps_dir);
         }
+        log_app_scan_perf(&apps_dir, 0, started_ms);
+        return Vec::new();
     };
 
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name == "." || name == ".." {
-            continue;
-        }
-        if let Some(stripped) = name.strip_suffix(".json")
-            && !stripped.is_empty()
-        {
-            packages.push(stripped.to_string());
-        }
-    }
+    let packages: Vec<String> = file_names
+        .into_iter()
+        .filter_map(|name| name.strip_suffix(".json").map(str::to_string))
+        .filter(|name| !name.is_empty())
+        .collect();
 
     log_app_scan_perf(&apps_dir, packages.len(), started_ms);
     packages
 }
 
 // 超过 MAX_CONFIG_FILE_BYTES 返回空并置位 is_too_large
-fn read_file(path: &str, is_too_large: &mut bool) -> String {
+fn read_open_file(file: std::io::Result<File>, is_too_large: &mut bool) -> String {
     *is_too_large = false;
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(_) => return String::new(),
+    let Ok(mut file) = file else {
+        return String::new();
+    };
+    let Ok(metadata) = file.metadata() else {
+        return String::new();
     };
 
     if metadata.len() > MAX_CONFIG_FILE_BYTES {
         *is_too_large = true;
         return String::new();
     }
-
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(_) => return String::new(),
-    };
 
     let mut content = String::new();
     if file.read_to_string(&mut content).is_err() {

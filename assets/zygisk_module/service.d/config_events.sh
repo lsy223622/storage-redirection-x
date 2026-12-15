@@ -235,8 +235,6 @@ handle_config_changes() {
   new_state_file="$3"
   should_refresh_runtime=0
 
-  sync_shared_config_dir
-
   # 变更处理前刷新一次 UID 映射，避免共享 UID 关系过期。
   refresh_uid_map
 
@@ -272,14 +270,13 @@ handle_config_changes() {
   done
 
   if [ "$should_refresh_runtime" -eq 1 ]; then
-    log -p i -t Boot "config mirrored for hot reload"
+    log -p i -t Boot "config updated for hot reload"
   fi
 }
 
 start_package_event_collector() {
   (
     mkdir -p "$APPS_CONFIG_DIR"
-    sync_shared_config_dir
     sync_uninstalled_app_configs
 
     while true; do
@@ -317,7 +314,6 @@ start_config_event_collector() {
     # 启动时建立状态基线，避免把旧配置当作新增事件处理。
     build_config_state_file "$CONFIG_STATE_FILE"
     mkdir -p "$APPS_CONFIG_DIR"
-    sync_shared_config_dir
 
     # inotifyd 监听配置目录，事件通过管道传给处理循环。
     # w=写入关闭 c=内容修改 m=新建 d=删除 n=移入
@@ -332,8 +328,6 @@ start_config_event_collector() {
 
         # 去抖：读取 1 秒内的后续事件一起处理
         while read -t 1 -r _; do :; done
-
-        sync_shared_config_dir
 
         case "$event_line" in
           *"global.json")

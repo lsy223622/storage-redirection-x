@@ -97,7 +97,6 @@ private suspend fun Context.backupDebugAppConfigs(command: String, packageNames:
     val contentsByFileName = linkedMapOf<String, String>()
     for (name in packageNames) {
         readDebugConfigFile(Paths.appConfigFile(name))?.let { contentsByFileName["$name.json"] = it }
-        readDebugConfigFile(Paths.sharedAppConfigFile(name))?.let { contentsByFileName["$name.shared.json"] = it }
     }
     if (contentsByFileName.isEmpty()) return null
     val directory = File(filesDir, "debug_command_backups/${command}_${UUID.randomUUID()}")
@@ -112,7 +111,6 @@ private suspend fun verifyDebugConfigMirrors(packageNames: Set<String>, shouldAl
         for (name in packageNames) {
             val content = readDebugConfigFile(Paths.appConfigFile(name))
             if (content == null && !shouldAllowAbsent) return false
-            if (readDebugConfigFile(Paths.sharedAppConfigFile(name)) != content) return false
         }
     } catch (_: Exception) {
         return false

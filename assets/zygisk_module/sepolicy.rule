@@ -1,53 +1,31 @@
+# zygote 阶段读取模块配置、打开 dirfd 与 inotify 监听、读取私有日志 socket 名称
 allow zygote adb_data_file dir search
 allow zygote adb_data_file dir open
 allow zygote adb_data_file dir read
 allow zygote adb_data_file dir getattr
+allow zygote adb_data_file dir watch
 allow zygote adb_data_file file open
 allow zygote adb_data_file file read
 allow zygote adb_data_file file getattr
 
-allow zygote shell_data_file dir search
-allow zygote shell_data_file dir open
-allow zygote shell_data_file dir read
-allow zygote shell_data_file dir getattr
-# 系统代写进程在 specialize 前以 zygote 域对共享配置目录添加 inotify 监听
-allow zygote shell_data_file dir watch
-allow zygote shell_data_file file open
-allow zygote shell_data_file file read
-allow zygote shell_data_file file getattr
-allow zygote shell_data_file dir write
-allow zygote shell_data_file dir add_name
-allow zygote shell_data_file dir remove_name
-allow zygote shell_data_file file write
-allow zygote shell_data_file file append
-allow zygote shell_data_file file create
-allow zygote shell_data_file file unlink
-
-allow appdomain adb_data_file dir search
-allow appdomain adb_data_file dir open
-allow appdomain adb_data_file dir read
-allow appdomain adb_data_file dir getattr
-allow appdomain adb_data_file file open
-allow appdomain adb_data_file file read
-allow appdomain adb_data_file file getattr
+# 系统代写进程降权后通过预打开的 dirfd 只读热重载配置，不向普通 appdomain 放开
+allow mediaprovider adb_data_file dir search
+allow mediaprovider adb_data_file dir open
+allow mediaprovider adb_data_file dir read
+allow mediaprovider adb_data_file dir getattr
+allow mediaprovider adb_data_file file open
+allow mediaprovider adb_data_file file read
+allow mediaprovider adb_data_file file getattr
+allow mediaprovider_app adb_data_file dir search
+allow mediaprovider_app adb_data_file dir open
+allow mediaprovider_app adb_data_file dir read
+allow mediaprovider_app adb_data_file dir getattr
+allow mediaprovider_app adb_data_file file open
+allow mediaprovider_app adb_data_file file read
+allow mediaprovider_app adb_data_file file getattr
 
 # 降权后读取继承的 companion socket，等待挂载完成再执行应用代码。
 allow appdomain zygote unix_stream_socket read
-
-allow appdomain shell_data_file dir search
-allow appdomain shell_data_file dir open
-allow appdomain shell_data_file dir read
-allow appdomain shell_data_file dir getattr
-allow appdomain shell_data_file dir write
-allow appdomain shell_data_file dir add_name
-allow appdomain shell_data_file dir remove_name
-allow appdomain shell_data_file file open
-allow appdomain shell_data_file file read
-allow appdomain shell_data_file file write
-allow appdomain shell_data_file file append
-allow appdomain shell_data_file file getattr
-allow appdomain shell_data_file file create
-allow appdomain shell_data_file file unlink
 
 # SQLite probes F2FS features on FUSE-backed database files. Cross-app
 # Android/media database access can otherwise fail before SRX's FUSE policy
@@ -55,19 +33,8 @@ allow appdomain shell_data_file file unlink
 allow appdomain fuse file ioctl
 allowxperm appdomain fuse file ioctl { 0xf50c }
 
-# /dev/srx_config may briefly keep the default device label before post-fs-data
-# or the config event collector relabels it.
-allow appdomain device dir search
-allow appdomain device dir open
-allow appdomain device dir read
-allow appdomain device dir getattr
-allow appdomain device file open
-allow appdomain device file read
-allow appdomain device file getattr
-
+# 私有日志 socket 仅限 zygote、媒体服务、system_server 与 root 域发送
 allow zygote su unix_dgram_socket sendto
-allow appdomain su unix_dgram_socket sendto
-allow appdomain magisk unix_dgram_socket sendto
 allow mediaprovider su unix_dgram_socket sendto
 allow mediaprovider magisk unix_dgram_socket sendto
 allow mediaprovider_app su unix_dgram_socket sendto
@@ -75,16 +42,12 @@ allow mediaprovider_app magisk unix_dgram_socket sendto
 allow system_server su unix_dgram_socket sendto
 allow su su unix_dgram_socket sendto
 allow zygote ksu unix_dgram_socket sendto
-allow appdomain ksu unix_dgram_socket sendto
 allow mediaprovider ksu unix_dgram_socket sendto
 allow mediaprovider_app ksu unix_dgram_socket sendto
 allow system_server ksu unix_dgram_socket sendto
 allow ksu ksu unix_dgram_socket sendto
 
-# 文件访问事件通过独立 Root 监视服务的 Binder 通道传输。
-allow appdomain magisk binder { call transfer }
-allow appdomain su binder { call transfer }
-allow appdomain ksu binder { call transfer }
+# 文件访问事件通过独立 Root 监视服务的 Binder 通道传输，仅限媒体服务域
 allow mediaprovider magisk binder { call transfer }
 allow mediaprovider su binder { call transfer }
 allow mediaprovider ksu binder { call transfer }

@@ -9,11 +9,11 @@ STATS_FILE="$MODDIR/stats"
 BOOT_PENDING_FILE="$MODDIR/.boot_pending"
 BOOT_OK_FILE="$MODDIR/.boot_ok"
 BOOT_FAIL_COUNT_FILE="$MODDIR/.boot_fail_count"
-LOGS_CTX="u:object_r:shell_data_file:s0"
 
 mkdir -p "$LOGS_DIR"
 chmod 755 "$LOGS_DIR"
-mkdir -p "$CONFIG_DIR"
+mkdir -p "$CONFIG_DIR/apps"
+chmod 755 "$CONFIG_DIR" "$CONFIG_DIR/apps"
 if [ -f "$MODDIR/persistent_data.sh" ]; then
   . "$MODDIR/persistent_data.sh"
   prepare_persistent_stats "$MODDIR"
@@ -72,11 +72,6 @@ if [ -d "$LOGS_DIR" ]; then
   done
 fi
 
-if command -v chcon >/dev/null 2>&1; then
-  chcon -R "$LOGS_CTX" "$LOGS_DIR" 2>/dev/null
-  chcon "$LOGS_CTX" "$STATS_FILE" 2>/dev/null
-fi
-
 # 构建全量包名到 UID 映射，供系统代写按调用方识别配置使用。
 tmp_uids_file="${SYSTEM_WRITER_UIDS_FILE}.tmp"
 
@@ -111,34 +106,15 @@ if [ ! -f "$MAPPING_MIGRATION_MARKER" ] && [ -d "$APPS_DIR" ]; then
   touch "$MAPPING_MIGRATION_MARKER"
 fi
 
-# 将配置镜像同步到所有进程可访问的位置。
-# /dev 本身是各 mount namespace 共享的 tmpfs，直接建目录即可跨命名空间可见，
-# 不另行挂载，避免在所有应用的 mountinfo 中留下条目。
-SHARED_CONFIG_DIR="/dev/srx_config"
-SHARED_APPS_DIR="$SHARED_CONFIG_DIR/apps"
-mkdir -p "$SHARED_APPS_DIR"
-# 日志 socket 抽象名每次开机随机生成且仅 root 可读，固定名字可被任意应用 bind 探测
-LOGD_SOCKET_NAME_FILE="$SHARED_CONFIG_DIR/.logd_socket"
+# 日志 socket 抽象名每次开机随机生成且仅 root 可读，放在模块 logs 目录，不在 /dev 创建可见目录。
+LOGD_SOCKET_NAME_FILE="$LOGS_DIR/.logd_socket"
 tr -d '-' < /proc/sys/kernel/random/uuid > "$LOGD_SOCKET_NAME_FILE"
 chmod 600 "$LOGD_SOCKET_NAME_FILE"
-chmod 755 "$SHARED_CONFIG_DIR" "$SHARED_APPS_DIR"
-chcon -R u:object_r:shell_data_file:s0 "$SHARED_CONFIG_DIR" 2>/dev/null
 
-if [ -f "$CONFIG_DIR/global.json" ]; then
-  cp "$CONFIG_DIR/global.json" "$SHARED_CONFIG_DIR/global.json" 2>/dev/null
-  chmod 644 "$SHARED_CONFIG_DIR/global.json" 2>/dev/null
-  chcon u:object_r:shell_data_file:s0 "$SHARED_CONFIG_DIR/global.json" 2>/dev/null
-fi
-if [ -f "$SYSTEM_WRITER_UIDS_FILE" ]; then
-  cp "$SYSTEM_WRITER_UIDS_FILE" "$SHARED_CONFIG_DIR/system_writer_uids.list" 2>/dev/null
-  chmod 644 "$SHARED_CONFIG_DIR/system_writer_uids.list" 2>/dev/null
-  chcon u:object_r:shell_data_file:s0 "$SHARED_CONFIG_DIR/system_writer_uids.list" 2>/dev/null
-fi
+# 确保配置文件对预打开 dirfd 的系统代写进程可读。
+chmod 755 "$CONFIG_DIR" "$APPS_DIR" 2>/dev/null
+[ -f "$CONFIG_DIR/global.json" ] && chmod 644 "$CONFIG_DIR/global.json" 2>/dev/null
+[ -f "$SYSTEM_WRITER_UIDS_FILE" ] && chmod 644 "$SYSTEM_WRITER_UIDS_FILE" 2>/dev/null
 if [ -d "$APPS_DIR" ]; then
-  for cfg in "$APPS_DIR"/*.json; do
-    [ -f "$cfg" ] || continue
-    cp "$cfg" "$SHARED_APPS_DIR/$(basename "$cfg")" 2>/dev/null
-  done
-  chmod 644 "$SHARED_APPS_DIR"/*.json 2>/dev/null
-  chcon -R u:object_r:shell_data_file:s0 "$SHARED_CONFIG_DIR" 2>/dev/null
+  chmod 644 "$APPS_DIR"/*.json 2>/dev/null
 fi

@@ -5,7 +5,7 @@ use libc::{
 use log::{Level as LogLevel, LevelFilter, Log, Metadata, Record};
 use std::ffi::CString;
 use std::mem;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Once, OnceLock};
 
 const LOG_LEVEL_VERBOSE: i32 = 0;
@@ -38,6 +38,7 @@ static LOG_INIT: Once = Once::new();
 static LOG_ADAPTER: LogAdapter = LogAdapter;
 static PRIVATE_LOG_SOCKET: OnceLock<Option<PrivateLogSocket>> = OnceLock::new();
 static PRIVATE_LOG_SOCKET_NAME: OnceLock<Vec<u8>> = OnceLock::new();
+static PRIVATE_SOCKET_DISABLED: AtomicBool = AtomicBool::new(false);
 
 struct LogAdapter;
 
@@ -54,6 +55,12 @@ impl Logger {
         ensure_log_adapter();
         // 名字文件仅 root 可读：在 zygote 内读取并缓存，fork 出的子进程降权后沿用
         private_log_socket_name();
+    }
+
+    // 普通应用降权后禁止访问 srx_logd，避免 appdomain 需要向 root 域发送 socket 权限
+    pub fn disable_private_socket() {
+        PRIVATE_SOCKET_DISABLED.store(true, Ordering::Release);
+        Self::shutdown();
     }
 
     // 关闭私有日志 socket 并清空句柄，避免 dlclose 卸载后残留打开的 fd
@@ -301,6 +308,9 @@ pub fn write_log(level: Level, tag: &str, message: &str) {
 }
 
 fn private_log_socket() -> Option<&'static PrivateLogSocket> {
+    if PRIVATE_SOCKET_DISABLED.load(Ordering::Acquire) {
+        return None;
+    }
     // zygote 阶段禁止创建私有 socket，避免子进程继承未完成的日志通道
     if PRIVATE_LOG_SOCKET.get().is_none() && is_zygote_selinux_context() {
         return None;

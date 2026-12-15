@@ -145,11 +145,7 @@ class ConfigRepository {
 
     private suspend fun archiveAppConfigFiles(packageName: String, backupDir: String): Boolean {
         val path = Paths.appConfigFile(packageName)
-        if (!RootService.runCommand("mv '$path' '$backupDir/$packageName.removed.json'").isSuccess) return false
-        val sharedPath = Paths.sharedAppConfigFile(packageName)
-        return RootService.runCommand(
-            "if [ -e '$sharedPath' ]; then mv '$sharedPath' '$backupDir/$packageName.shared.removed.json'; fi"
-        ).isSuccess
+        return RootService.runCommand("mv '$path' '$backupDir/$packageName.removed.json'").isSuccess
     }
 
     suspend fun readFileMonitorEnabled(): Boolean = readGlobalConfig().isFileMonitorEnabled.also {
@@ -270,7 +266,6 @@ class ConfigRepository {
                         )
                         .isSuccess
             if (isSaved) {
-                mirrorSharedFile(Paths.SHARED_CONFIG_DIR, Paths.SHARED_GLOBAL_CONFIG_FILE, content)
                 if (isFileMonitorEnabled != null || retentionSeconds != null) {
                     val isApplied = MonitorService.reloadPolicy()
                     if (!isApplied) return@withLock false
@@ -281,15 +276,17 @@ class ConfigRepository {
         }
     }
 
-    // 确保配置目录存在
+    // 确保配置目录存在且对预打开 dirfd 的系统代写进程可遍历
     private suspend fun ensureConfigDir(): Boolean {
-        val result = RootService.runCommand("mkdir -p ${Paths.CONFIG_DIR}")
+        val result = RootService.runCommand("mkdir -p '${Paths.CONFIG_DIR}' && chmod 755 '${Paths.CONFIG_DIR}'")
         return result.isSuccess
     }
 
-    // 确保应用配置目录存在
+    // 确保应用配置目录存在且对预打开 dirfd 的系统代写进程可遍历
     private suspend fun ensureAppsConfigDir(): Boolean {
-        val result = RootService.runCommand("mkdir -p ${Paths.APPS_CONFIG_DIR}")
+        val result = RootService.runCommand(
+            "mkdir -p '${Paths.APPS_CONFIG_DIR}' && chmod 755 '${Paths.CONFIG_DIR}' '${Paths.APPS_CONFIG_DIR}'"
+        )
         return result.isSuccess
     }
 
@@ -322,35 +319,9 @@ class ConfigRepository {
     private suspend fun writeAppConfigJson(packageName: String, json: JsonObject): Boolean {
         val path = Paths.appConfigFile(packageName)
         val content = gson.toJson(json) + "\n"
-        val isSaved = RootService.writeFile(path, content)
-        if (isSaved) {
-            mirrorSharedFile(
-                Paths.SHARED_APPS_CONFIG_DIR,
-                Paths.sharedAppConfigFile(packageName),
-                content,
-            )
-        }
-        return isSaved
-    }
-
-    private suspend fun mirrorSharedFile(
-        parentDir: String,
-        path: String,
-        content: String,
-    ): Boolean {
-        RootService.runCommand(
-            "mkdir -p '$parentDir' && chmod 755 '${Paths.SHARED_CONFIG_DIR}' '$parentDir'"
-        )
         val temporary = "$path.tmp"
-        val isSaved =
-            RootService.writeFile(temporary, content) &&
-                RootService.runCommand(
-                        "chmod 644 '$temporary' && (chcon u:object_r:shell_data_file:s0 '$temporary' 2>/dev/null || true) && mv -f '$temporary' '$path'"
-                    )
-                    .isSuccess
-        if (!isSaved) Logger.warn("Mirror shared config failed: $path")
-
-        return isSaved
+        return RootService.writeFile(temporary, content) &&
+            RootService.runCommand("chmod 644 '$temporary' && mv -f '$temporary' '$path'").isSuccess
     }
 
     private data class GlobalConfig(

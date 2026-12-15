@@ -5,11 +5,11 @@ mod perf;
 mod writer_context;
 
 use super::RuntimeFlow;
-use crate::config::{SettingsHub, watcher};
+use crate::config::{SettingsHub, dirfd, watcher};
 use crate::logging::Logger;
+use crate::platform;
 use crate::platform::module_paths;
 use crate::platform::paths::monotonic_ms;
-use crate::platform::{self, fs};
 use crate::redirect::{PathRouter, policy};
 use crate::zygisk::{abi, jni};
 
@@ -284,27 +284,25 @@ impl RuntimeFlow {
         );
     }
 
-    // 系统代写进程降权后仍可热更新：监听命名空间内可见的配置目录
+    // 系统代写进程降权后仍可热更新：预打开模块配置目录 fd 并监听 inotify
     fn install_writer_config_watch(&self, args: &abi::AppSpecializeArgs) {
         log::info!("writer: file log off, logcat only");
-        let config = SettingsHub::instance();
-        let shared_apps_dir = format!("{}/apps", module_paths::SHARED_CONFIG_DIR);
-        let watch_config_dir = if fs::is_directory(&shared_apps_dir) {
-            config.init(Some(module_paths::SHARED_CONFIG_DIR));
-            module_paths::SHARED_CONFIG_DIR
-        } else {
-            log::warn!("shared config unavailable, use module config dir");
-            module_paths::CONFIG_DIR
-        };
+        let watch_config_dir = module_paths::CONFIG_DIR;
+        let (config_fd, apps_fd) = dirfd::init_for_writer(watch_config_dir);
         let inotify_fd = watcher::init(watch_config_dir);
-        if let Some(api) = self.api.as_ref()
-            && inotify_fd >= 0
-        {
-            if api.exempt_app_fd(inotify_fd, args) {
-                log::info!("config watch fd exempt fd={}", inotify_fd);
-            } else {
-                log::warn!("config watch fd exempt failed fd={}", inotify_fd);
-                watcher::enable_fallback_poll();
+        if let Some(api) = self.api.as_ref() {
+            for (label, fd) in [("config", config_fd), ("apps", apps_fd)] {
+                if fd >= 0 && !api.exempt_app_fd(fd, args) {
+                    log::warn!("config {} dirfd exempt failed fd={}", label, fd);
+                }
+            }
+            if inotify_fd >= 0 {
+                if api.exempt_app_fd(inotify_fd, args) {
+                    log::info!("config watch fd exempt fd={}", inotify_fd);
+                } else {
+                    log::warn!("config watch fd exempt failed fd={}", inotify_fd);
+                    watcher::enable_fallback_poll();
+                }
             }
         }
     }
