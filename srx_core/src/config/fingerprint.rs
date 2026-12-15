@@ -12,7 +12,11 @@ pub fn compute_config_fingerprint(config_dir: &str) -> u64 {
     let started_ms = paths::monotonic_ms();
     let mut hash = FNV_OFFSET_BASIS;
     hash = fnv_update_str(hash, "srx_config_v2");
-    hash = add_stat_entry(hash, "global.json", dirfd::stat_config_file(config_dir, "global.json"));
+    hash = add_stat_entry(
+        hash,
+        "global.json",
+        dirfd::stat_config_file(config_dir, "global.json"),
+    );
 
     let Some(mut file_names) = dirfd::list_app_json_names(config_dir) else {
         hash = fnv_update_str(hash, "apps_dir_missing");

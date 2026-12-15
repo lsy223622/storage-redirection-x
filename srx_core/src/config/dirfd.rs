@@ -140,7 +140,14 @@ fn openat_readonly(dir_fd: c_int, name: &str) -> io::Result<File> {
 fn fstatat_file(dir_fd: c_int, name: &str) -> Option<stat> {
     let c_name = CString::new(name).ok()?;
     let mut st = std::mem::MaybeUninit::<stat>::uninit();
-    let ret = unsafe { fstatat(dir_fd, c_name.as_ptr(), st.as_mut_ptr(), AT_SYMLINK_NOFOLLOW) };
+    let ret = unsafe {
+        fstatat(
+            dir_fd,
+            c_name.as_ptr(),
+            st.as_mut_ptr(),
+            AT_SYMLINK_NOFOLLOW,
+        )
+    };
     if ret != 0 {
         return None;
     }
