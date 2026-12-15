@@ -61,7 +61,6 @@ impl RuntimeFlow {
         self.env = env;
         jni::init_java_vm(env);
         Logger::init(Some("zygisk"));
-        boot::log_boot_summary_once();
     }
 
     pub fn pre_server_specialize(&mut self) {

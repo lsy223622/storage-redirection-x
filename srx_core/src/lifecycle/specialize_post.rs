@@ -60,6 +60,7 @@ impl RuntimeFlow {
 
         let hook_started_ms = monotonic_ms();
         if self.is_system_writer_hook_redirect {
+            super::boot::log_boot_summary_once();
             install_plt_hook(&self.package_name, true);
         } else {
             self.request_dlclose();
