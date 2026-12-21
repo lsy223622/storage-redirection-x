@@ -225,7 +225,7 @@ impl MountPlanner {
                     continue;
                 }
 
-                if !self.ensure_directory_exists(&allowed_path, true) {
+                if !self.ensure_allowed_placeholder(&allowed_path) {
                     log::warn!("mkdir allow failed: {}", allowed_path);
                     continue;
                 }

@@ -69,6 +69,20 @@ pub fn is_directory(path: &str) -> bool {
 
 // uid >= 0 时同步设置 owner，否则沿用默认
 pub fn create_directory(path: &str, uid: i32) -> bool {
+    create_directory_with(path, |_, c_path| {
+        if uid >= 0 {
+            unsafe {
+                chown(c_path.as_ptr(), uid as u32, uid as u32);
+            }
+        }
+        true
+    })
+}
+
+pub(crate) fn create_directory_with(
+    path: &str,
+    on_created: impl Fn(&str, &std::ffi::CStr) -> bool,
+) -> bool {
     if path.is_empty() || !path.starts_with('/') {
         return false;
     }
@@ -105,10 +119,8 @@ pub fn create_directory(path: &str, uid: i32) -> bool {
             if !errno_is(EEXIST) {
                 return false;
             }
-        } else if uid >= 0 {
-            unsafe {
-                chown(c_path.as_ptr(), uid as u32, uid as u32);
-            }
+        } else if !on_created(&current, &c_path) {
+            return false;
         }
 
         pos = if next == path.len() {

@@ -135,6 +135,17 @@ impl MountPlanner {
             return false;
         };
 
+        self.set_directory_permissions(path, &c_path, owner_uid)
+    }
+
+    pub(super) fn ensure_allowed_placeholder(&self, path: &str) -> bool {
+        // 首次挂载前就让 MediaProvider 能写入新建的沙盒父目录。
+        fs::create_directory_with(path, |dir, c_path| {
+            self.set_directory_permissions(dir, c_path, self.app_uid)
+        })
+    }
+
+    fn set_directory_permissions(&self, path: &str, c_path: &CStr, owner_uid: i32) -> bool {
         if owner_uid >= 0 {
             let ret = unsafe { chown(c_path.as_ptr(), owner_uid as u32, MEDIA_RW_GID) };
             if ret != 0 {
@@ -144,6 +155,7 @@ impl MountPlanner {
                     errno_text(),
                     path
                 );
+                return false;
             }
         }
 
@@ -155,6 +167,7 @@ impl MountPlanner {
                 errno_text(),
                 path
             );
+            return false;
         }
 
         true
