@@ -175,6 +175,16 @@ where
         }
         return None;
     }
+    // 沙盒同名副本不能授权公共媒体行，原 URI 仍指向公共文件。
+    if can_hide_rows
+        && decision
+            .new_path
+            .strip_prefix("/storage/emulated/")
+            .and_then(|path| path.split_once('/'))
+            .is_some_and(|(_, relative)| relative.starts_with("Android/data/"))
+    {
+        return Some(String::new());
+    }
     if path_exists_by_syscall(&decision.new_path) {
         let rewritten = if has_file_scheme {
             format!("{}{}", FILE_SCHEME_PREFIX, decision.new_path)
