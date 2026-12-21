@@ -77,8 +77,7 @@ impl MountPlanner {
         storage_path: &str,
         target_source_root: &str,
         should_chown_current_dirs: bool,
-        should_use_existing_target_source_only: bool,
-        is_any_applied_out: Option<&mut bool>,
+        is_storage_view: bool,
     ) -> bool {
         let mut is_any_applied = false;
 
@@ -93,18 +92,16 @@ impl MountPlanner {
 
             let target_source = format!("{}/{}", target_source_root, target_relative);
 
-            if should_use_existing_target_source_only {
-                if !fs::is_directory(&target_source) {
-                    let target_data_media =
-                        format!("/data/media/{}/{}", self.user_id, target_relative);
-                    if !self.ensure_writable_mapped_directory(&target_data_media, self.app_uid) {
-                        log::warn!("map target missing and mkdir failed: {}", target_source);
-                        continue;
-                    }
+            if !fs::is_directory(&target_source) {
+                let created = if is_storage_view {
+                    self.ensure_directory_exists(&target_source, false)
+                } else {
+                    self.ensure_writable_mapped_directory(&target_source, self.app_uid)
+                };
+                if !created {
+                    log::warn!("map target missing and mkdir failed: {}", target_source);
+                    continue;
                 }
-            } else if !self.ensure_writable_mapped_directory(&target_source, self.app_uid) {
-                log::warn!("target missing and mkdir failed: {}", target_source);
-                continue;
             }
 
             if !self.ensure_directory_exists(&mapping.request_path, should_chown_current_dirs) {
@@ -138,9 +135,6 @@ impl MountPlanner {
             }
         }
 
-        if let Some(out) = is_any_applied_out {
-            *out = is_any_applied;
-        }
-        true
+        is_any_applied
     }
 }

@@ -248,8 +248,6 @@ impl MountPlanner {
             }
         }
 
-        cleanup_anchor(is_real_storage_anchor_ready);
-
         // 排除覆盖恢复的真实目录，显式映射随后覆盖排除，保持与路径路由一致。
         if !self.apply_excluded_real_paths(
             excluded_real_paths,
@@ -257,6 +255,7 @@ impl MountPlanner {
             &storage_path,
             &resolved_target,
         ) {
+            cleanup_anchor(is_real_storage_anchor_ready);
             return false;
         }
 
@@ -267,17 +266,21 @@ impl MountPlanner {
                 path_mappings.len(),
                 resolved_mappings.len()
             );
-            let mut is_any_applied = false;
-            let _ = self.apply_resolved_path_mappings(
+            // 公共目录沿用系统存储视图，避免多个应用轮流接管同一底层目录。
+            let source_root = if is_real_storage_anchor_ready {
+                &real_storage_anchor
+            } else {
+                &data_media_root
+            };
+            self.apply_resolved_path_mappings(
                 &resolved_mappings,
                 &storage_path,
-                &data_media_root,
+                source_root,
                 true,
-                false,
-                Some(&mut is_any_applied),
+                is_real_storage_anchor_ready,
             );
-            let _ = is_any_applied;
         }
+        cleanup_anchor(is_real_storage_anchor_ready);
 
         if !self.apply_readonly_real_paths(readonly_real_paths, &storage_path) {
             return false;
@@ -397,14 +400,12 @@ impl MountPlanner {
             resolved_mappings.len()
         );
 
-        let mut is_any_applied = false;
-        let _ = self.apply_resolved_path_mappings(
+        let is_any_applied = self.apply_resolved_path_mappings(
             &resolved_mappings,
             &storage_path,
             &data_media_root,
             false,
             false,
-            Some(&mut is_any_applied),
         );
 
         if !is_any_applied {
