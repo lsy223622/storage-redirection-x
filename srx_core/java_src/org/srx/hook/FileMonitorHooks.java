@@ -320,13 +320,30 @@ public final class FileMonitorHooks extends Hooker {
   }
 
   // 映射路径的索引行改指实际落盘路径，否则关闭后的扫描找不到文件而删除该行
-  private static void redirectDataPath(ContentValues values, int uid) {
-    String path = values == null ? null : values.getAsString("_data");
-    if (path == null)
+  private static void redirectDataPath(Uri uri, ContentValues values, int uid) {
+    if (values == null)
       return;
-    String target = Hooker.resolveRedirectPath(path, uid);
-    if (target != null)
-      values.put("_data", target);
+    String path = values.getAsString("_data");
+    if (path != null) {
+      String target = Hooker.resolveRedirectPath(path, uid);
+      if (target != null)
+        values.put("_data", target);
+      return;
+    }
+
+    // 仅提供相对路径时，必须在 MediaProvider 建目录并生成 pending 行之前完成映射。
+    String relative = values.getAsString("relative_path");
+    if (relative == null || relative.isEmpty() || relative.startsWith("/") || uri == null)
+      return;
+    String volume = uri.getPathSegments().isEmpty() ? null : uri.getPathSegments().get(0);
+    if (!"external".equals(volume) && !"external_primary".equals(volume))
+      return;
+    String root = "/storage/emulated/" + (uid / 100000) + "/";
+    String target = Hooker.resolveRedirectPath(root + relative, uid);
+    if (target == null || !target.startsWith(root))
+      return;
+    String mapped = target.substring(root.length());
+    values.put("relative_path", mapped.endsWith("/") ? mapped : mapped + "/");
   }
 
   // isReadOnlyPath 只对真实存在的只读文件返回 true，应用经代写落在沙盒的文件不受限制
@@ -396,7 +413,7 @@ public final class FileMonitorHooks extends Hooker {
     int uid = Binder.getCallingUid();
     boolean isForeignMedia = kind.startsWith("media_") && uid != android.os.Process.myUid();
     if (isForeignMedia)
-      redirectDataPath((ContentValues) args[2], uid);
+      redirectDataPath((Uri) args[1], (ContentValues) args[2], uid);
     if (uid == android.os.Process.myUid() || INSIDE_PROVIDER.get())
       return callBackup(args);
     // 插入只读目录无需拦截：代写的文件与父目录由原生 Hook 落到调用方沙盒
