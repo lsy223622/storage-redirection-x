@@ -56,6 +56,12 @@ pub fn map_path_by_caller_mappings(path: &str, mappings: &[PathMapping]) -> Stri
         }
         let prefix = format!("{}/", mapping.request_path);
         if paths::starts_with(path, &prefix) {
+            // FUSE 和 MediaProvider 可能再次传入已映射的路径。先选最长请求前缀，再识别其嵌套目标。
+            if mapping.final_path.len() > mapping.request_path.len()
+                && std::path::Path::new(path).starts_with(&mapping.final_path)
+            {
+                return String::new();
+            }
             let suffix = &path[mapping.request_path.len()..];
             return format!("{}{}", mapping.final_path, suffix);
         }
