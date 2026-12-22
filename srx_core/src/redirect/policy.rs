@@ -1,5 +1,6 @@
 // 系统代写与共享 UID 策略
 use crate::config::dirfd;
+use crate::hook::ReentryGuard;
 use crate::platform::module_paths::{CONFIG_DIR, SYSTEM_WRITER_UIDS_FILE_NAME};
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
@@ -19,8 +20,7 @@ struct SharedUidState {
     uid_by_package: HashMap<String, i32>,
     packages_by_uid: HashMap<i32, Vec<String>>,
     system_writer_shared_uids: HashSet<i32>,
-    last_fingerprint: u64,
-    is_loaded: bool,
+    last_fingerprint: Option<u64>,
 }
 
 static SHARED_UID_STATE: Lazy<Mutex<SharedUidState>> =
@@ -70,14 +70,29 @@ pub fn get_system_writer_name(_package_name: &str) -> &'static str {
 
 // 指纹变更时重新加载
 pub fn refresh_shared_uid_cache() {
-    let mut state = SHARED_UID_STATE
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let fingerprint = compute_uid_file_fingerprint();
-    if state.is_loaded && fingerprint == state.last_fingerprint {
+    // JNI 入口可能没有文件 Hook 的重入保护，内部 openat 不能再解析 Binder 调用方。
+    let _guard = ReentryGuard::enter();
+    loop {
+        let previous = SHARED_UID_STATE
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .last_fingerprint;
+        let fingerprint = compute_uid_file_fingerprint();
+        if previous == Some(fingerprint) {
+            return;
+        }
+
+        let mut next = load_shared_uid_cache(fingerprint);
+        let mut state = SHARED_UID_STATE
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        // 并发刷新已经发布其他版本时重新核对，避免旧结果覆盖新映射。
+        if state.last_fingerprint != previous {
+            continue;
+        }
+        std::mem::swap(&mut *state, &mut next);
         return;
     }
-    load_shared_uid_cache(&mut state, fingerprint);
 }
 
 pub fn get_shared_group_members(package_name: &str) -> Vec<String> {
@@ -197,14 +212,12 @@ fn compute_uid_file_fingerprint() -> u64 {
     size ^ mtime ^ (1u64 << 60)
 }
 
-fn load_shared_uid_cache(state: &mut SharedUidState, fingerprint: u64) {
+fn load_shared_uid_cache(fingerprint: u64) -> SharedUidState {
     let Ok(file) = dirfd::open_config_file(CONFIG_DIR, SYSTEM_WRITER_UIDS_FILE_NAME) else {
-        state.uid_by_package.clear();
-        state.packages_by_uid.clear();
-        state.system_writer_shared_uids.clear();
-        state.last_fingerprint = fingerprint;
-        state.is_loaded = true;
-        return;
+        return SharedUidState {
+            last_fingerprint: Some(fingerprint),
+            ..SharedUidState::default()
+        };
     };
 
     let mut uid_by_package = HashMap::new();
@@ -234,9 +247,10 @@ fn load_shared_uid_cache(state: &mut SharedUidState, fingerprint: u64) {
         }
     }
 
-    state.uid_by_package = uid_by_package;
-    state.packages_by_uid = packages_by_uid;
-    state.system_writer_shared_uids = system_writer_shared_uids;
-    state.last_fingerprint = fingerprint;
-    state.is_loaded = true;
+    SharedUidState {
+        uid_by_package,
+        packages_by_uid,
+        system_writer_shared_uids,
+        last_fingerprint: Some(fingerprint),
+    }
 }

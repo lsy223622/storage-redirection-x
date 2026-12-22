@@ -15,6 +15,7 @@ mod util;
 
 use std::ffi::{CStr, c_char};
 
+pub(crate) use context::ReentryGuard;
 pub(crate) use jni_query::{
     is_caller_controlled, is_readonly_path_for_caller, resolve_redirect_target_for_caller,
     rewrite_cursor_storage_path_for_caller,
