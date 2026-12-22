@@ -43,6 +43,10 @@ pub fn init_for_writer(config_dir: &str) -> (i32, i32) {
     (config_fd, apps_fd)
 }
 
+pub fn has_config_dir_fd() -> bool {
+    CONFIG_DIR_FD.load(Ordering::Acquire) >= 0
+}
+
 pub fn is_apps_dir_ready(config_dir: &str) -> bool {
     if APPS_DIR_FD.load(Ordering::Acquire) >= 0 {
         return true;

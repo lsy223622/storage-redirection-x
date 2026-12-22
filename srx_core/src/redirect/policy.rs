@@ -5,7 +5,7 @@ use crate::platform::module_paths::{CONFIG_DIR, SYSTEM_WRITER_UIDS_FILE_NAME};
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 const MEDIA_PROVIDER_GOOGLE: &str = "com.google.android.providers.media.module";
 const MEDIA_PROVIDER_AOSP: &str = "com.android.providers.media.module";
@@ -20,7 +20,7 @@ struct SharedUidState {
     uid_by_package: HashMap<String, i32>,
     packages_by_uid: HashMap<i32, Vec<String>>,
     system_writer_shared_uids: HashSet<i32>,
-    last_fingerprint: Option<u64>,
+    last_fingerprint: Option<(u64, u64)>,
 }
 
 static SHARED_UID_STATE: Lazy<Mutex<SharedUidState>> =
@@ -83,6 +83,9 @@ pub fn refresh_shared_uid_cache() {
         }
 
         let mut next = load_shared_uid_cache(fingerprint);
+        if compute_uid_file_fingerprint() != fingerprint {
+            continue;
+        }
         let mut state = SHARED_UID_STATE
             .lock()
             .unwrap_or_else(|err| err.into_inner());
@@ -95,10 +98,18 @@ pub fn refresh_shared_uid_cache() {
     }
 }
 
-pub fn get_shared_group_members(package_name: &str) -> Vec<String> {
-    let state = SHARED_UID_STATE
+fn current_uid_state() -> MutexGuard<'static, SharedUidState> {
+    // 代写进程即使命中缓存也要识别 UID 复用，普通应用降权后沿用预加载结果。
+    if dirfd::has_config_dir_fd() {
+        refresh_shared_uid_cache();
+    }
+    SHARED_UID_STATE
         .lock()
-        .unwrap_or_else(|err| err.into_inner());
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+pub fn get_shared_group_members(package_name: &str) -> Vec<String> {
+    let state = current_uid_state();
     let Some(uid) = state.uid_by_package.get(package_name) else {
         return vec![];
     };
@@ -109,9 +120,7 @@ pub fn get_shared_group_members(package_name: &str) -> Vec<String> {
 }
 
 pub fn is_shared_group_package(package_name: &str) -> bool {
-    let state = SHARED_UID_STATE
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let state = current_uid_state();
     let Some(uid) = state.uid_by_package.get(package_name) else {
         return false;
     };
@@ -122,9 +131,7 @@ pub fn get_packages_for_uid(uid: i32) -> Vec<String> {
     if uid < 0 {
         return vec![];
     }
-    let state = SHARED_UID_STATE
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let state = current_uid_state();
     state.packages_by_uid.get(&uid).cloned().unwrap_or_default()
 }
 
@@ -132,9 +139,7 @@ pub fn get_uid_for_package(package_name: &str) -> i32 {
     if package_name.is_empty() {
         return -1;
     }
-    let state = SHARED_UID_STATE
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let state = current_uid_state();
     state
         .uid_by_package
         .get(package_name)
@@ -146,9 +151,7 @@ pub fn is_shared_uid_process(uid: i32) -> bool {
     if uid < 0 {
         return false;
     }
-    let state = SHARED_UID_STATE
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let state = current_uid_state();
     state.system_writer_shared_uids.contains(&uid)
 }
 
@@ -201,18 +204,18 @@ fn is_shared_uid(uid: i32, packages_by_uid: &HashMap<i32, Vec<String>>) -> bool 
 }
 
 // 基于 mtime 与文件大小
-fn compute_uid_file_fingerprint() -> u64 {
+fn compute_uid_file_fingerprint() -> (u64, u64) {
     let Some(st) = dirfd::stat_config_file(CONFIG_DIR, SYSTEM_WRITER_UIDS_FILE_NAME) else {
-        return 0;
+        return (0, 0);
     };
     let size = st.st_size as u64;
     let mtime = (st.st_mtime as u64)
         .wrapping_mul(1_000_000_000)
         .wrapping_add(st.st_mtime_nsec as u64);
-    size ^ mtime ^ (1u64 << 60)
+    (st.st_ino, size ^ mtime)
 }
 
-fn load_shared_uid_cache(fingerprint: u64) -> SharedUidState {
+fn load_shared_uid_cache(fingerprint: (u64, u64)) -> SharedUidState {
     let Ok(file) = dirfd::open_config_file(CONFIG_DIR, SYSTEM_WRITER_UIDS_FILE_NAME) else {
         return SharedUidState {
             last_fingerprint: Some(fingerprint),

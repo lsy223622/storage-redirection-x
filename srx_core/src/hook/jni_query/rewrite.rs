@@ -97,11 +97,7 @@ pub(crate) fn is_caller_controlled(caller_uid: i32) -> bool {
     if caller_uid < 10_000 {
         return false;
     }
-    let mut packages = policy::get_packages_for_uid(caller_uid);
-    if packages.is_empty() {
-        policy::refresh_shared_uid_cache();
-        packages = policy::get_packages_for_uid(caller_uid);
-    }
+    let packages = policy::get_packages_for_uid(caller_uid);
     let config = SettingsHub::instance();
     packages
         .into_iter()
@@ -209,10 +205,6 @@ where
 
 fn resolve_caller_package(caller_uid: i32, path_text: &str) -> String {
     let mut packages = policy::get_packages_for_uid(caller_uid);
-    if packages.is_empty() {
-        policy::refresh_shared_uid_cache();
-        packages = policy::get_packages_for_uid(caller_uid);
-    }
     packages.sort();
     packages.dedup();
     packages.retain(|pkg| !pkg.is_empty() && !policy::is_system_writer_package(pkg));
