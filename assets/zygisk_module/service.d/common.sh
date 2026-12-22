@@ -37,7 +37,9 @@ stop_collector_by_pid_file() {
   rm -f "$pid_file"
 }
 
-refresh_uid_map() {
+refresh_uid_map() (
+  # 包事件、配置事件和开机任务共用临时文件，串行生成并发布。
+  flock -x 9 || return 1
   force_refresh="$1"
   now_sec=$(now_epoch_seconds)
   last_sec=$(cat "$UID_MAP_LAST_REFRESH_FILE" 2>/dev/null)
@@ -46,7 +48,6 @@ refresh_uid_map() {
     return 0
   fi
 
-  mkdir -p "$CONFIG_DIR"
   tmp_uids_file="${SYSTEM_WRITER_UIDS_FILE}.tmp"
 
   {
@@ -58,10 +59,13 @@ refresh_uid_map() {
 
   entry_count=$(grep -c '^[^#].*:[0-9][0-9]*$' "$tmp_uids_file" 2>/dev/null)
   if [ "$entry_count" -gt 0 ]; then
-    mv "$tmp_uids_file" "$SYSTEM_WRITER_UIDS_FILE"
-    chmod 644 "$SYSTEM_WRITER_UIDS_FILE"
+    if cmp -s "$tmp_uids_file" "$SYSTEM_WRITER_UIDS_FILE"; then
+      rm -f "$tmp_uids_file"
+    else
+      chmod 644 "$tmp_uids_file" && mv "$tmp_uids_file" "$SYSTEM_WRITER_UIDS_FILE" || return 1
+    fi
     echo "$now_sec" > "$UID_MAP_LAST_REFRESH_FILE"
   else
     rm -f "$tmp_uids_file"
   fi
-}
+) 9<"$CONFIG_DIR"

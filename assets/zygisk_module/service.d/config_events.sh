@@ -94,7 +94,7 @@ sync_uninstalled_app_configs() {
 
   changed_file="$LOGS_DIR/.uninstalled_config_packages.tmp"
   : > "$changed_file"
-  refresh_uid_map
+  refresh_uid_map force
 
   for config_file in "$APPS_CONFIG_DIR"/*.json; do
     [ -f "$config_file" ] || continue
@@ -277,29 +277,29 @@ handle_config_changes() {
 start_package_event_collector() {
   (
     mkdir -p "$APPS_CONFIG_DIR"
-    sync_uninstalled_app_configs
-
     while true; do
-      watch_args=""
-      [ -f /data/system/packages.xml ] && watch_args="$watch_args /data/system/packages.xml:wcmdn"
+      # 包管理器会原子替换 XML，监听父目录才能持续收到后续批次。
+      watch_args="/data/system:wymnd"
       for user_dir in /data/system/users/*; do
         [ -d "$user_dir" ] || continue
-        [ -f "$user_dir/package-restrictions.xml" ] && \
-          watch_args="$watch_args $user_dir/package-restrictions.xml:wcmdn"
+        watch_args="$watch_args $user_dir:wymnd"
       done
-
-      if [ -z "$watch_args" ]; then
-        sleep 30
-        sync_uninstalled_app_configs
-        continue
-      fi
 
       # shellcheck disable=SC2086
       inotifyd - $watch_args 2>/dev/null |
-      while IFS= read -r _; do
-        while read -t 2 -r _; do :; done
+      while read -r event dir name; do
+        case "$dir/$name" in
+          /data/system/packages.xml|/data/system/users/*/package-restrictions.xml)
+            echo changed ;;
+        esac
+      done |
+      {
         sync_uninstalled_app_configs
-      done
+        while IFS= read -r _; do
+          while read -t 2 -r _; do :; done
+          sync_uninstalled_app_configs
+        done
+      }
       sleep 5
     done
   ) &
