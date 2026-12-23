@@ -209,7 +209,7 @@ internal fun ExportPage(
                 if (current != null && rules.isNotEmpty()) {
                     val enabled = rules.filter { it.flag("enabled") }
                     val canDeliver = enabled.all {
-                        it.text("target").startsWith("Download/") && it.text("on_change") == "keep_first" &&
+                        it.text("target").substringBefore('/') in setOf("Download", "Documents") && it.text("on_change") == "keep_first" &&
                             it.text("on_conflict") == "keep_both" &&
                             it["match"].takeUnless { filter -> filter.isJsonNull }?.asJsonObject?.text("field") != "media_type"
                     }

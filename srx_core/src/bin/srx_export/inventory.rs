@@ -71,8 +71,10 @@ pub fn inventory(doc: Document, config: Isolation, uid: u32) -> Result<Value, St
         .iter()
         .filter(|rule| rule.enabled)
     {
-        if !rule.target.starts_with("Download/")
-            || !matches!(rule.on_change, Change::KeepFirst)
+        if !matches!(
+            rule.target.split('/').next(),
+            Some("Download" | "Documents")
+        ) || !matches!(rule.on_change, Change::KeepFirst)
             || !matches!(rule.on_conflict, Conflict::KeepBoth)
             || matches!(rule.filter, Some(Filter::MediaType { .. }))
             || routes.conflict(&rule.source).is_some()

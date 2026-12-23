@@ -135,7 +135,12 @@ class ExportJob : JobService() {
     }
 
     private fun pending(record: AtomicFile, grant: String, target: String, folder: String): Uri {
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        val collection = when (folder.substringBefore('/')) {
+            "Download" -> MediaStore.Downloads.getContentUri(volume)
+            "Documents" -> MediaStore.Files.getContentUri(volume)
+            else -> throw IllegalArgumentException("collection")
+        }
         if (record.baseFile.exists()) {
             val saved = JSONObject(record.readFully().decodeToString())
             check(saved.getString("grant") == grant && saved.getString("target") == target)
@@ -183,7 +188,7 @@ class ExportJob : JobService() {
         val source = input.readUTF()
         val target = input.readUTF()
         val folder = target.substringBeforeLast('/') + "/"
-        require(folder.startsWith("Download/") && folder != "Download/" && ".." !in target.split('/'))
+        require(folder.count { it == '/' } >= 2 && ".." !in target.split('/'))
         coroutineContext.ensureActive()
         requireGrant(source, grant)
         val record = AtomicFile(File(noBackupFilesDir, "export_pending/$task.json"))

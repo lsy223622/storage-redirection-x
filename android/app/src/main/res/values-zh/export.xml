@@ -46,7 +46,7 @@
     <string name="export_draft">未授权</string>
     <string name="export_confirm">确认公开副本</string>
     <string name="export_risk">确认后仅复制新增文件，已有文件保持隔离。允许将以下规则命中的文件复制到公共存储。副本可能被其他应用读取，卸载后仍会保留。</string>
-    <string name="export_stage">后台导出到 Download 子目录，重名保留两份，源文件变更保留首份。请按文件名、路径或扩展名筛选，或选择全部文件。</string>
+    <string name="export_stage">后台导出到 Download 或 Documents 子目录，重名保留两份，源文件变更保留首份。请按文件名、路径或扩展名筛选，或选择全部文件。</string>
     <string name="export_conflict">请检查应用身份、隔离状态和路径冲突</string>
     <string name="export_reset">保存改动会撤销当前授权</string>
     <string name="export_remove">删除此规则？</string>
