@@ -15,7 +15,13 @@ import java.util.UUID;
 
 final class ExportQueue {
     private final Map<String, String> observations = new HashMap<>();
+    private final Map<String, ExportService.Retry> retries = new HashMap<>();
     private final String boot;
+    private boolean lastWasRetry;
+
+    void defer(String task, Exception error) {
+        retries.computeIfAbsent(task, key -> new ExportService.Retry()).fail(error);
+    }
 
     ExportQueue(String boot) {
         this.boot = boot;
@@ -60,6 +66,8 @@ final class ExportQueue {
         Set<String> present = new HashSet<>();
         boolean changed = false;
         JSONObject ready = null;
+        JSONObject retry = null;
+        long earliest = Long.MAX_VALUE;
         ArrayList<JSONObject> stable = new ArrayList<>();
         for (int i = 0; i < inventory.length(); i++) {
             JSONObject file = inventory.getJSONObject(i);
@@ -107,10 +115,16 @@ final class ExportQueue {
                 queue.put(path, task);
                 changed = true;
             }
-            if (ready == null && !task.optBoolean("invalid")
+            if (!task.optBoolean("invalid")
                     && task.getString("target").equals(file.getString("target"))) {
                 task.put("mime", file.getString("mime"));
-                ready = task;
+                ExportService.Retry failure = retries.get(task.getString("task"));
+                if (failure == null) {
+                    if (ready == null) ready = task;
+                } else if (!failure.waiting() && failure.until < earliest) {
+                    earliest = failure.until;
+                    retry = task;
+                }
             }
         }
         observations.keySet().retainAll(present);
@@ -126,6 +140,15 @@ final class ExportQueue {
             if (!files.registry.valid(files.id)) throw new SecurityException("revoked");
             files.persist(ledger);
         }
-        return ready;
+        if (!retries.isEmpty()) {
+            Set<String> active = new HashSet<>();
+            for (Iterator<String> it = queue.keys(); it.hasNext();) {
+                active.add(queue.getJSONObject(it.next()).optString("task"));
+            }
+            retries.keySet().retainAll(active);
+        }
+        // 连续新增文件时仍给到期任务机会，连续失败也不能独占队列。
+        lastWasRetry = retry != null && (ready == null || !lastWasRetry);
+        return lastWasRetry ? retry : ready;
     }
 }

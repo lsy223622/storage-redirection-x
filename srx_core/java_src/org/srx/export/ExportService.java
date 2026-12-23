@@ -17,7 +17,9 @@ import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
 import java.security.MessageDigest;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.srx.export.ExportRegistry.*;
@@ -25,6 +27,22 @@ import static org.srx.export.ExportRegistry.*;
 public final class ExportService {
     private static final String TAG = "SRXExport";
     private final Map<String, ExportQueue> queues = new HashMap<>();
+    private final Map<File, Retry> retries = new HashMap<>();
+
+    static final class Retry {
+        private long delay = 5000;
+        long until;
+
+        boolean waiting() {
+            return SystemClock.elapsedRealtime() < until;
+        }
+
+        void fail(Exception e) {
+            if (delay == 5000) Log.w(TAG, "delivery paused", e);
+            delay = Math.min(delay * 2, 120000);
+            until = SystemClock.elapsedRealtime() + delay;
+        }
+    }
 
     private static LocalSocket notifyClient(String client) throws Exception {
         String token = UUID.randomUUID().toString();
@@ -131,7 +149,7 @@ public final class ExportService {
         }
     }
 
-    private void check(ExportRegistry registry, java.util.Set<String> active) throws Exception {
+    private void check(ExportRegistry registry, Set<String> active) throws Exception {
         String id = json(read(registry.record)).getString("id");
         active.add(id);
         if (!registry.valid(id)) {
@@ -153,31 +171,39 @@ public final class ExportService {
             queues.put(id, queue);
         }
         JSONObject ready = queue.next(files, ledger);
-        if (ready != null) deliver(files, ready, ledger);
+        if (ready == null) return;
+        String task = ready.getString("task");
+        try {
+            deliver(files, ready, ledger);
+        } catch (Exception e) {
+            queue.defer(task, e);
+        }
     }
 
     private void run() {
-        long delay = 5000;
         while (MODULE.isDirectory() && !new File(MODULE, "disable").exists() && !new File(MODULE, "remove").exists()) {
-            boolean failed = false;
-            java.util.Set<String> active = new java.util.HashSet<>();
+            Set<File> recordsSeen = new HashSet<>();
+            Set<String> active = new HashSet<>();
             for (String client : new String[]{"com.storage.redirect.x", "com.storage.redirect.x.debug"}) {
                 File[] records = new File(STATE, client).listFiles();
                 if (records == null) continue;
                 for (File file : records) {
                     String name = file.getName();
                     if (!name.endsWith(".json")) continue;
+                    recordsSeen.add(file);
+                    Retry retry = retries.get(file);
+                    if (retry != null && retry.waiting()) continue;
                     try {
                         check(new ExportRegistry(client, name.substring(0, name.length() - 5)), active);
+                        retries.remove(file);
                     } catch (Exception e) {
-                        if (delay == 5000) Log.w(TAG, "delivery paused", e);
-                        failed = true;
+                        retries.computeIfAbsent(file, key -> new Retry()).fail(e);
                     }
                 }
             }
             queues.keySet().retainAll(active);
-            delay = failed ? Math.min(delay * 2, 120000) : 5000;
-            SystemClock.sleep(delay);
+            retries.keySet().retainAll(recordsSeen);
+            SystemClock.sleep(5000);
         }
     }
 
