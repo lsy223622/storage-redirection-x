@@ -23,13 +23,11 @@ import static org.srx.export.ExportRegistry.*;
 final class ExportFiles {
     final ExportRegistry registry;
     final String id;
-    final File state;
     private final int uid;
 
     ExportFiles(ExportRegistry registry, String id) throws Exception {
         this.registry = registry;
         this.id = java.util.UUID.fromString(id).toString();
-        state = new File(registry.record.getParent(), registry.source + ".state");
         uid = registry.info(registry.source).applicationInfo.uid;
     }
 
@@ -75,6 +73,7 @@ final class ExportFiles {
     }
 
     void baseline() throws Exception {
+        String ctime = registry.changeTime();
         long enabled = System.currentTimeMillis();
         JSONArray files = scan();
         JSONObject previous = new JSONObject();
@@ -82,13 +81,14 @@ final class ExportFiles {
             previous.put(files.getJSONObject(i).getString("inode"), true);
         }
         persist(new JSONObject().put("id", id).put("baseline", previous)
+                .put("boot", registry.boot).put("ctime", ctime)
                 .put("enabled", enabled).put("issued", new JSONObject()));
     }
 
     void persist(JSONObject ledger) throws Exception {
         byte[] data = ledger.toString().getBytes(StandardCharsets.UTF_8);
         if (data.length > 1048576) throw new IOException("ledger_limit");
-        save(state, data);
+        save(registry.state, data);
     }
 
     // 每一级都在已打开的父目录上解析，不跟随来源控制的链接。

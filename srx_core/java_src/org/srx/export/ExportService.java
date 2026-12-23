@@ -110,11 +110,16 @@ public final class ExportService {
         }
         if ((registry.info(registry.client).applicationInfo.flags & ApplicationInfo.FLAG_STOPPED) != 0) return;
         ExportFiles files = new ExportFiles(registry, id);
-        JSONObject ledger = json(read(files.state));
+        JSONObject ledger = json(read(registry.state));
         if (!id.equals(ledger.getString("id"))) return;
+        if (!registry.boot.equals(ledger.getString("boot"))) {
+            ledger.put("boot", registry.boot).put("ctime", registry.changeTime());
+            if (!registry.valid(id)) return;
+            files.persist(ledger);
+        }
         ExportQueue queue = queues.get(id);
         if (queue == null) {
-            queue = new ExportQueue();
+            queue = new ExportQueue(registry.boot);
             queues.put(id, queue);
         }
         JSONObject ready = queue.next(files, ledger);

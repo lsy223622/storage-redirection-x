@@ -5,9 +5,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.FileDescriptor;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -19,8 +16,8 @@ final class ExportQueue {
     private final Map<String, String> observations = new HashMap<>();
     private final String boot;
 
-    ExportQueue() throws IOException {
-        boot = Files.readAllLines(Paths.get("/proc/sys/kernel/random/boot_id")).get(0);
+    ExportQueue(String boot) {
+        this.boot = boot;
     }
 
     private static String digest(ExportFiles files, JSONObject file) throws Exception {
@@ -71,7 +68,12 @@ final class ExportQueue {
             if (!version.equals(observations.put(path, version))) continue;
             JSONObject task = queue.optJSONObject(path);
             if (task != null && !boot.equals(task.getString("boot"))) {
-                if (!resume(files, task, file)) continue;
+                if (task.optBoolean("conflict")) continue;
+                if (!resume(files, task, file)) {
+                    task.put("conflict", true);
+                    changed = true;
+                    continue;
+                }
                 task.put("version", version).put("boot", boot);
                 changed = true;
             }

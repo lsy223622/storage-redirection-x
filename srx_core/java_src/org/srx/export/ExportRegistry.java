@@ -26,6 +26,8 @@ public final class ExportRegistry {
     final File config;
     final File local;
     final File record;
+    final File state;
+    final String boot;
     private final Object manager;
     private final Class<?> api;
 
@@ -41,6 +43,8 @@ public final class ExportRegistry {
         local = new File(home, "export_grants/" + source + ".json");
         config = new File(MODULE, "config/apps/" + source + ".json");
         record = new File(new File(STATE, client), source + ".json");
+        state = new File(record.getParent(), source + ".state");
+        boot = Files.readAllLines(new File("/proc/sys/kernel/random/boot_id").toPath()).get(0);
         api = Class.forName("android.content.pm.IPackageManager");
         manager = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
     }
@@ -116,8 +120,14 @@ public final class ExportRegistry {
         StructStat st = Os.stat(config.getPath());
         String binding = "0/external_primary/" + Os.stat("/data/media/0").st_ino
                 + "/" + identity(client) + "/" + identity(source) + "/" + digest(rules)
-                + "/" + digest(routes) + "/" + st.st_ino + "/" + st.st_ctim.tv_sec + "/" + st.st_ctim.tv_nsec;
+                + "/" + digest(routes) + "/" + st.st_ino + "/" + st.st_mtim.tv_sec + "/" + st.st_mtim.tv_nsec;
         return digest(binding.getBytes(StandardCharsets.UTF_8));
+    }
+
+    // 开机期间系统会重设 ctime。跨开机先核对内容、inode 与 mtime，再建立当次启动的约束。
+    String changeTime() throws Exception {
+        StructStat st = Os.stat(config.getPath());
+        return st.st_ctim.tv_sec + "/" + st.st_ctim.tv_nsec;
     }
 
     static void save(File file, byte[] bytes) throws Exception {
@@ -158,8 +168,14 @@ public final class ExportRegistry {
         if (!record.isFile() || !local.isFile()) return false;
         byte[] grant = read(record);
         JSONObject data = json(grant);
-        return data.optInt("delivery") == 1 && id.equals(data.getString("id")) && MessageDigest.isEqual(grant, read(local))
-                && snapshot().equals(data.getString("snapshot"));
+        if (data.optInt("delivery") != 1 || !id.equals(data.getString("id"))
+                || !MessageDigest.isEqual(grant, read(local)) || !snapshot().equals(data.getString("snapshot"))) {
+            return false;
+        }
+        JSONObject ledger = json(read(state));
+        if (!ledger.has("boot") || !ledger.has("ctime")) return false;
+        return id.equals(ledger.getString("id")) && (!boot.equals(ledger.getString("boot"))
+                || changeTime().equals(ledger.getString("ctime")));
     }
 
     public static void main(String[] args) throws Exception {
@@ -177,7 +193,7 @@ public final class ExportRegistry {
                 return;
             case "revoke":
                 Files.deleteIfExists(registry.record.toPath());
-                Files.deleteIfExists(new File(registry.record.getParent(), registry.source + ".state").toPath());
+                Files.deleteIfExists(registry.state.toPath());
                 break;
             default:
                 throw new IllegalArgumentException();

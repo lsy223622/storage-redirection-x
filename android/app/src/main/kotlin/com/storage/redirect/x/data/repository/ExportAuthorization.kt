@@ -46,7 +46,7 @@ class ExportAuthorization(context: Context) {
     }
 
     private suspend fun revision(name: String): String {
-        val result = RootService.runCommand("stat -c '%d:%i:%z' '${Paths.appConfigFile(name)}'")
+        val result = RootService.runCommand("stat -c '%d:%i:%y' '${Paths.appConfigFile(name)}'")
         if (!result.isSuccess || result.stdout.isBlank()) throw IOException("isolation_required")
         return result.stdout.trim()
     }
