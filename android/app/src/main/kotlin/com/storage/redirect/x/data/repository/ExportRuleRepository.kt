@@ -33,16 +33,19 @@ class ExportRuleRepository(context: Context) {
     suspend fun saveDraft(packageName: String, draft: JsonObject) = withContext(Dispatchers.IO) {
         val validated = validate(packageName, draft.toString())
         val bytes = validated.toString().toByteArray()
-        lock.withLock {
-            val file = draftFile(packageName)
-            val stream = file.startWrite()
-            try {
-                stream.write(bytes)
-                file.finishWrite(stream)
-            } catch (error: IOException) {
-                file.failWrite(stream)
-                throw error
-            }
+        ExportAuthorization(app).invalidateAndSave(packageName) {
+            lock.withLock { write(draftFile(packageName), bytes) }
+        }
+    }
+
+    private fun write(file: AtomicFile, bytes: ByteArray) {
+        val stream = file.startWrite()
+        try {
+            stream.write(bytes)
+            file.finishWrite(stream)
+        } catch (error: IOException) {
+            file.failWrite(stream)
+            throw error
         }
     }
 
