@@ -176,23 +176,22 @@ verify_abi() {
   fi
 }
 
-verify_logd_bin() {
+verify_binaries() {
   abi="$1"
-  logd_file="$MODPATH/bin/$abi/srx_logd"
-
-  if [ ! -f "$logd_file" ]; then
-    if [ "$abi" = "$PRIMARY_ARCH" ]; then
-      ui_print "error: missing $abi log daemon path=$logd_file"
+  [ "$abi" = "$PRIMARY_ARCH" ] || return 0
+  for name in srx_logd srx_export; do
+    if [ ! -f "$MODPATH/bin/$abi/$name" ]; then
+      ui_print "error: missing $abi binary $name"
       safe_cleanup_modpath
       exit 1
     fi
-  fi
+  done
 }
 
 print_progress 40 "verify module binaries"
 for abi in $KEEP_ARCHES; do
   verify_abi "$abi"
-  verify_logd_bin "$abi"
+  verify_binaries "$abi"
 done
 
 print_progress 50 "prune unused libraries"

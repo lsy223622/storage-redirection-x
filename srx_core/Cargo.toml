@@ -8,6 +8,7 @@ name = "srx_core"
 crate-type = ["cdylib"]
 
 [dependencies]
+regex = "1.13.1"
 libc = "0.2.191"
 jni-sys = "0.4.1"
 serde = { version = "1.0.229", features = ["derive"] }

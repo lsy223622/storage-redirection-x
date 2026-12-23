@@ -11,6 +11,7 @@ mod ingest;
 mod inspect;
 mod merge;
 mod raw_scan;
+mod real_paths;
 mod source;
 pub mod watcher;
 

@@ -28,7 +28,7 @@ MODULE_UPDATE_JSON = "https://raw.githubusercontent.com/Kindness-Kismet/Storage-
 MODULE_RELEASE_BASE_URL = "https://raw.githubusercontent.com/Kindness-Kismet/Storage-redirection-X-Public/main"
 MODULE_CHANGELOG_URL = "https://raw.githubusercontent.com/Kindness-Kismet/Storage-redirection-X-Public/main/CHANGELOG.md"
 CORE_SO_NAME = "libsrx_core.so"
-LOGD_BIN_NAME = "srx_logd"
+MODULE_BINARIES = ("srx_logd", "srx_export")
 ANDROID_LINK_API_LEVEL = "31"
 APK_OUTPUT_DIR = Path("build/apk")
 MODULE_OUTPUT_DIR = Path("build/zygisk")
@@ -329,7 +329,7 @@ def build_rust_module(console: Console, project_root: Path, libs_output_dir: Pat
             "CARGO_PROFILE_RELEASE_DEBUG": "true",
         })
 
-    result = run_process(console, "cargo", ["build", "-p", "srx_core", "--release", "--target", target, "--lib", "--bin", LOGD_BIN_NAME, "--message-format=json-render-diagnostics"], cwd=project_root, env=env)
+    result = run_process(console, "cargo", ["build", "-p", "srx_core", "--release", "--target", target, "--lib", *(arg for name in MODULE_BINARIES for arg in ("--bin", name)), "--message-format=json-render-diagnostics"], cwd=project_root, env=env)
     if result.returncode != 0:
         fail(f"Rust build failed abi={abi}")
 
@@ -348,15 +348,16 @@ def build_rust_module(console: Console, project_root: Path, libs_output_dir: Pat
     built_so = target_root / target / "release" / CORE_SO_NAME
     if not built_so.exists():
         fail(f"Rust output not found: {built_so}")
-    built_logd = target_root / target / "release" / LOGD_BIN_NAME
-    if not built_logd.exists():
-        fail(f"Rust output not found: {built_logd}")
     abi_output = libs_output_dir / abi
     abi_output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(built_so, abi_output / CORE_SO_NAME)
-    shutil.copy2(built_logd, abi_output / LOGD_BIN_NAME)
+    for name in MODULE_BINARIES:
+        binary = target_root / target / "release" / name
+        if not binary.is_file():
+            fail(f"Rust output not found: {binary}")
+        shutil.copy2(binary, abi_output / name)
     shutil.copy2(dex_output, abi_output / "monitor.dex")
-    console.ok(f"Rust build done abi={abi} so={CORE_SO_NAME} bin={LOGD_BIN_NAME}")
+    console.ok(f"Rust build done abi={abi} so={CORE_SO_NAME} bins={','.join(MODULE_BINARIES)}")
 
 
 def strip_and_hash(console: Console, libs_output_dir: Path, abi: str, ndk_path: Path, debug: bool) -> None:
@@ -377,17 +378,18 @@ def strip_and_hash(console: Console, libs_output_dir: Path, abi: str, ndk_path: 
     digest = hashlib.sha256(so_file.read_bytes()).hexdigest()
     so_file.with_suffix(".so.sha256").write_text(digest, encoding="utf-8")
     console.ok(f"sha256 abi={abi} so={CORE_SO_NAME} hash={digest[:16]}...")
-    logd_file = libs_output_dir / abi / LOGD_BIN_NAME
-    if not logd_file.exists():
-        fail(f"missing {abi} log daemon output: {logd_file}")
-    if debug:
-        console.info(f"skip strip (debug) abi={abi} bin={LOGD_BIN_NAME}")
-    elif llvm_strip.exists():
-        result = run_process(console, llvm_strip, ["--strip-all", str(logd_file)])
-        if result.returncode == 0:
-            console.ok(f"stripped abi={abi} bin={LOGD_BIN_NAME}")
-        else:
-            console.info(f"strip failed abi={abi} bin={LOGD_BIN_NAME}")
+    for name in MODULE_BINARIES:
+        binary = libs_output_dir / abi / name
+        if not binary.is_file():
+            fail(f"missing {abi} binary: {binary}")
+        if debug:
+            console.info(f"skip strip (debug) abi={abi} bin={name}")
+        elif llvm_strip.exists():
+            result = run_process(console, llvm_strip, ["--strip-all", str(binary)])
+            if result.returncode == 0:
+                console.ok(f"stripped abi={abi} bin={name}")
+            else:
+                console.info(f"strip failed abi={abi} bin={name}")
 
 
 def copy_dir_recursive(source: Path, destination: Path) -> None:
@@ -439,13 +441,14 @@ def package_module(console: Console, project_root: Path, module_assets_root: Pat
         if core_sha.exists():
             shutil.copy2(core_sha, zygisk_dir / f"{abi}.so.sha256")
         console.ok(f"added core lib abi={abi}")
-        logd_bin = libs_output_dir / abi / LOGD_BIN_NAME
-        if not logd_bin.exists():
-            fail(f"missing {abi} log daemon output: {logd_bin}")
         abi_bin_dir = bin_root / abi
         abi_bin_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(logd_bin, abi_bin_dir / LOGD_BIN_NAME)
-        console.ok(f"added log daemon abi={abi}")
+        for name in MODULE_BINARIES:
+            binary = libs_output_dir / abi / name
+            if not binary.is_file():
+                fail(f"missing {abi} binary: {binary}")
+            shutil.copy2(binary, abi_bin_dir / name)
+            console.ok(f"added {name} abi={abi}")
 
     shutil.copy2(libs_output_dir / abis[0] / "monitor.dex", temp_dir / "monitor.dex")
 
