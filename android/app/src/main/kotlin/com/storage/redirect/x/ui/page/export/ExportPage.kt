@@ -209,9 +209,9 @@ internal fun ExportPage(
                 if (current != null && rules.isNotEmpty()) {
                     val enabled = rules.filter { it.flag("enabled") }
                     val canDeliver = enabled.all {
-                        it.text("target").substringBefore('/') in setOf("Download", "Documents") && it.text("on_change") == "keep_first" &&
-                            it.text("on_conflict") == "keep_both" &&
-                            it["match"].takeUnless { filter -> filter.isJsonNull }?.asJsonObject?.text("field") != "media_type"
+                        val filter = it["match"].takeUnless { value -> value.isJsonNull }?.asJsonObject
+                        it.text("on_change") == "keep_first" && it.text("on_conflict") == "keep_both" &&
+                            (filter?.text("field") != "media_type" || "other" !in filter.strings("values"))
                     }
                     Card(Modifier.fillMaxWidth()) {
                         val summary = stringResource(if (authorized) R.string.export_authorized else R.string.export_draft)

@@ -24,6 +24,7 @@ final class ExportQueue {
     private static String digest(ExportFiles files, JSONObject file) throws Exception {
         FileDescriptor fd = files.open(file);
         try {
+            if (!ExportMedia.matches(fd, file.getString("mime"))) return null;
             byte[] hash = ExportFiles.hash(fd);
             files.verify(fd, file);
             return ExportRegistry.hex(hash);
@@ -33,8 +34,10 @@ final class ExportQueue {
     }
 
     private JSONObject enqueue(ExportFiles files, JSONObject file) throws Exception {
+        String hash = digest(files, file);
+        if (hash == null) return file.put("invalid", true).put("boot", boot);
         return file.put("task", UUID.randomUUID().toString()).put("boot", boot)
-                .put("digest", digest(files, file));
+                .put("digest", hash);
     }
 
     private boolean resume(ExportFiles files, JSONObject task, JSONObject file) throws Exception {
@@ -75,6 +78,10 @@ final class ExportQueue {
             String version = file.getString("version");
             JSONObject task = queue.optJSONObject(path);
             if (task != null && task.optBoolean("conflict")) continue;
+            if (task != null && task.optBoolean("invalid")) {
+                if (version.equals(task.getString("version"))) continue;
+                task = null;
+            }
             if (admitted >= 8) break;
             if (busy.contains(file.getLong("inode"))) {
                 observations.remove(path);
@@ -95,7 +102,11 @@ final class ExportQueue {
                 queue.put(path, task);
                 changed = true;
             }
-            if (ready == null && task.getString("target").equals(file.getString("target"))) ready = task;
+            if (ready == null && !task.optBoolean("invalid")
+                    && task.getString("target").equals(file.getString("target"))) {
+                task.put("mime", file.getString("mime"));
+                ready = task;
+            }
         }
         observations.keySet().retainAll(present);
         Iterator<String> keys = queue.keys();

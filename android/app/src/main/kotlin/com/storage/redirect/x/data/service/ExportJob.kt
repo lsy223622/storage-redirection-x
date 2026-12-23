@@ -9,6 +9,9 @@ import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.Uri
@@ -82,7 +85,7 @@ class ExportJob : JobService() {
                 check(socket.peerCredentials.uid == 0)
                 socket.soTimeout = 120000
                 val input = DataInputStream(socket.inputStream)
-                check(input.read() == 2)
+                check(input.read() == 3)
                 val fd = requireNotNull(socket.ancillaryFileDescriptors?.singleOrNull())
                 try {
                     publish(socket, fd, input)
@@ -134,11 +137,44 @@ class ExportJob : JobService() {
         check(JSONObject(file.readText()).getString("id") == grant)
     }
 
-    private fun pending(record: AtomicFile, grant: String, target: String, folder: String): Uri {
+    private fun matchesMedia(fd: FileDescriptor, mime: String): Boolean {
+        if (mime.isEmpty()) return true
+        if (mime.startsWith("image/")) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFileDescriptor(fd, null, options)
+            return options.outWidth > 0 && options.outHeight > 0 && options.outMimeType == mime
+        }
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(fd)
+            val tracks = (0 until extractor.trackCount).mapNotNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)
+            }
+            val hasVideo = tracks.any { it.startsWith("video/") }
+            when (mime) {
+                "video/webm", "video/mp4" -> hasVideo
+                "audio/mp4" -> !hasVideo && tracks.any { it.startsWith("audio/") }
+                "audio/x-wav" -> !hasVideo && "audio/raw" in tracks
+                else -> !hasVideo && mime in tracks
+            }
+        } catch (_: IOException) {
+            false
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private fun pending(record: AtomicFile, grant: String, target: String, folder: String, mime: String): Uri {
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
         val collection = when (folder.substringBefore('/')) {
             "Download" -> MediaStore.Downloads.getContentUri(volume)
             "Documents" -> MediaStore.Files.getContentUri(volume)
+            "Pictures", "DCIM", "Movies", "Music" -> when {
+                mime.startsWith("image/") -> MediaStore.Images.Media.getContentUri(volume)
+                mime.startsWith("video/") -> MediaStore.Video.Media.getContentUri(volume)
+                mime.startsWith("audio/") -> MediaStore.Audio.Media.getContentUri(volume)
+                else -> throw IllegalArgumentException("media")
+            }
             else -> throw IllegalArgumentException("collection")
         }
         if (record.baseFile.exists()) {
@@ -151,6 +187,7 @@ class ExportJob : JobService() {
         val values = ContentValues().apply {
             put(MediaColumns.RELATIVE_PATH, folder)
             put(MediaColumns.DISPLAY_NAME, target.substringAfterLast('/'))
+            if (mime.isNotEmpty()) put(MediaColumns.MIME_TYPE, mime)
             put(MediaColumns.IS_PENDING, 1)
         }
         val uri = requireNotNull(contentResolver.insert(collection, values))
@@ -187,16 +224,23 @@ class ExportJob : JobService() {
         val grant = input.readUTF()
         val source = input.readUTF()
         val target = input.readUTF()
+        val mime = input.readUTF()
         val folder = target.substringBeforeLast('/') + "/"
         require(folder.count { it == '/' } >= 2 && ".." !in target.split('/'))
         coroutineContext.ensureActive()
         requireGrant(source, grant)
+        val output = DataOutputStream(socket.outputStream)
+        if (!matchesMedia(fd, mime)) {
+            output.writeByte(0)
+            return
+        }
+        Os.lseek(fd, 0, OsConstants.SEEK_SET)
+        output.writeByte(1)
         val record = AtomicFile(File(noBackupFilesDir, "export_pending/$task.json"))
-        val uri = pending(record, grant, target, folder)
+        val uri = pending(record, grant, target, folder, mime)
         var published = false
         try {
             check(owned(uri, folder, true))
-            val output = DataOutputStream(socket.outputStream)
             output.write(copy(fd, uri, stat.st_size))
             output.writeUTF(uri.toString())
             check(input.read() == 1)

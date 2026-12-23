@@ -60,6 +60,24 @@ fn scan(root: &str, recursive: bool, uid: u32) -> io::Result<Vec<Value>> {
     Ok(files)
 }
 
+// 后缀仅选择待核验的类型，交付前检查文件头，发布前由 Android 解析实际内容。
+fn media_hint(path: &str) -> (MediaType, &'static str) {
+    let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => (MediaType::Image, "image/jpeg"),
+        "png" => (MediaType::Image, "image/png"),
+        "gif" => (MediaType::Image, "image/gif"),
+        "webp" => (MediaType::Image, "image/webp"),
+        "mp4" => (MediaType::Video, "video/mp4"),
+        "webm" => (MediaType::Video, "video/webm"),
+        "mp3" => (MediaType::Audio, "audio/mpeg"),
+        "m4a" => (MediaType::Audio, "audio/mp4"),
+        "flac" => (MediaType::Audio, "audio/flac"),
+        "wav" => (MediaType::Audio, "audio/x-wav"),
+        _ => (MediaType::Other, ""),
+    }
+}
+
 pub fn inventory(
     doc: Document,
     config: Isolation,
@@ -81,12 +99,9 @@ pub fn inventory(
         .iter()
         .filter(|rule| rule.enabled)
     {
-        if !matches!(
-            rule.target.split('/').next(),
-            Some("Download" | "Documents")
-        ) || !matches!(rule.on_change, Change::KeepFirst)
+        if !matches!(rule.on_change, Change::KeepFirst)
             || !matches!(rule.on_conflict, Conflict::KeepBoth)
-            || matches!(rule.filter, Some(Filter::MediaType { .. }))
+            || matches!(&rule.filter, Some(Filter::MediaType{values}) if values.contains(&MediaType::Other))
             || routes.conflict(&rule.source).is_some()
         {
             return Err("unsupported_delivery".into());
@@ -109,17 +124,19 @@ pub fn inventory(
             }
             file["path"] = json!(path);
             if valid_path(&path) {
+                let (media_type, mime) = media_hint(&path);
                 let result = evaluate(
                     &rules,
                     &routes,
                     &Sample {
                         path,
-                        media_type: MediaType::Other,
+                        media_type,
                         pending: false,
                     },
                 );
                 if result["reason"] == "matched" && result["target_access"] == false {
                     file["target"] = result["target"].clone();
+                    file["mime"] = json!(mime);
                     candidates.push(file);
                 }
             }

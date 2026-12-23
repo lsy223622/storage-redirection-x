@@ -74,12 +74,18 @@ public final class ExportService {
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
                 DataInputStream in = new DataInputStream(socket.getInputStream());
                 socket.setFileDescriptorsForSend(new FileDescriptor[]{fd});
-                out.writeByte(2);
+                out.writeByte(3);
                 socket.setFileDescriptorsForSend(null);
                 out.writeUTF(file.getString("task"));
                 out.writeUTF(files.id);
                 out.writeUTF(files.registry.source);
                 out.writeUTF(file.getString("target"));
+                out.writeUTF(file.getString("mime"));
+                if (in.readUnsignedByte() == 0) {
+                    file.put("invalid", true);
+                    if (uid == peer(files)) files.persist(ledger);
+                    return;
+                }
                 byte[] copied = new byte[32];
                 in.readFully(copied);
                 if (!hex(copied).equals(file.getString("digest"))
