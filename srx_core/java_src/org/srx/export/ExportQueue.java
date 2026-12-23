@@ -97,6 +97,11 @@ final class ExportQueue {
                 changed = true;
             }
             if (task == null || !version.equals(task.getString("version"))) {
+                if (task != null && task.has("uri")) {
+                    task.put("conflict", true);
+                    changed = true;
+                    continue;
+                }
                 admitted++;
                 task = enqueue(files, file);
                 queue.put(path, task);
@@ -111,7 +116,8 @@ final class ExportQueue {
         observations.keySet().retainAll(present);
         Iterator<String> keys = queue.keys();
         while (keys.hasNext()) {
-            if (!present.contains(keys.next())) {
+            String path = keys.next();
+            if (!present.contains(path) && !queue.getJSONObject(path).has("uri")) {
                 keys.remove();
                 changed = true;
             }

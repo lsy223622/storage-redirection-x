@@ -85,7 +85,7 @@ class ExportJob : JobService() {
                 check(socket.peerCredentials.uid == 0)
                 socket.soTimeout = 120000
                 val input = DataInputStream(socket.inputStream)
-                check(input.read() == 3)
+                check(input.read() == 4)
                 val fd = requireNotNull(socket.ancillaryFileDescriptors?.singleOrNull())
                 try {
                     publish(socket, fd, input)
@@ -111,6 +111,13 @@ class ExportJob : JobService() {
             }
         }
         val expected = sha.digest()
+        check(MessageDigest.isEqual(expected, digest(uri)))
+        return expected
+    }
+
+    private suspend fun digest(uri: Uri): ByteArray {
+        val sha = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(262144)
         requireNotNull(contentResolver.openInputStream(uri)).use { stream ->
             while (true) {
                 coroutineContext.ensureActive()
@@ -119,8 +126,7 @@ class ExportJob : JobService() {
                 sha.update(buffer, 0, n)
             }
         }
-        check(MessageDigest.isEqual(expected, sha.digest()))
-        return expected
+        return sha.digest()
     }
 
     private fun owned(uri: Uri, folder: String, pending: Boolean): Boolean {
@@ -164,9 +170,9 @@ class ExportJob : JobService() {
         }
     }
 
-    private fun pending(record: AtomicFile, grant: String, target: String, folder: String, mime: String): Uri {
+    private fun collection(folder: String, mime: String): Uri {
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
-        val collection = when (folder.substringBefore('/')) {
+        return when (folder.substringBefore('/')) {
             "Download" -> MediaStore.Downloads.getContentUri(volume)
             "Documents" -> MediaStore.Files.getContentUri(volume)
             "Pictures", "DCIM", "Movies", "Music" -> when {
@@ -177,6 +183,10 @@ class ExportJob : JobService() {
             }
             else -> throw IllegalArgumentException("collection")
         }
+    }
+
+    private fun pending(record: AtomicFile, grant: String, target: String, folder: String, mime: String): Uri {
+        val collection = collection(folder, mime)
         if (record.baseFile.exists()) {
             val saved = JSONObject(record.readFully().decodeToString())
             check(saved.getString("grant") == grant && saved.getString("target") == target)
@@ -225,6 +235,7 @@ class ExportJob : JobService() {
         val source = input.readUTF()
         val target = input.readUTF()
         val mime = input.readUTF()
+        val proposal = input.readUTF()
         val folder = target.substringBeforeLast('/') + "/"
         require(folder.count { it == '/' } >= 2 && ".." !in target.split('/'))
         coroutineContext.ensureActive()
@@ -235,26 +246,43 @@ class ExportJob : JobService() {
             return
         }
         Os.lseek(fd, 0, OsConstants.SEEK_SET)
-        output.writeByte(1)
         val record = AtomicFile(File(noBackupFilesDir, "export_pending/$task.json"))
-        val uri = pending(record, grant, target, folder, mime)
-        var published = false
+        val uri = if (proposal.isEmpty()) {
+            pending(record, grant, target, folder, mime)
+        } else {
+            Uri.parse(proposal).also { check(proposal.startsWith("${collection(folder, mime)}/")) }
+        }
+        val isPending = owned(uri, folder, true)
+        if (!isPending && (proposal.isEmpty() || !owned(uri, folder, false))) {
+            output.writeByte(2)
+            return
+        }
+        output.writeByte(1)
+        // 模块已记录的副本只读复核，禁止重写或另建一份。
+        var canDiscard = proposal.isEmpty()
         try {
-            check(owned(uri, folder, true))
-            output.write(copy(fd, uri, stat.st_size))
+            val hash = if (proposal.isEmpty()) copy(fd, uri, stat.st_size) else digest(uri)
+            output.write(hash)
+            // 发出 URI 后断线无法判断许可是否已落盘，保留副本等待复核。
+            canDiscard = false
             output.writeUTF(uri.toString())
-            check(input.read() == 1)
+            val decision = input.read()
+            canDiscard = decision == 0 && proposal.isEmpty()
+            check(decision == 1)
             coroutineContext.ensureActive()
+        } finally {
+            if (isPending && (canDiscard || !File(noBackupFilesDir, "export_grants/$source.json").exists())) {
+                discard(record, uri, folder)
+            }
+        }
+        if (isPending) {
             check(owned(uri, folder, true))
             requireGrant(source, grant)
             val values = ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }
-            check(contentResolver.update(uri, values, null, null) == 1)
-            published = true
-            check(owned(uri, folder, false))
-            record.delete()
-            output.writeByte(1)
-        } finally {
-            if (!published) discard(record, uri, folder)
+            check(contentResolver.update(uri, values, "is_pending=1", null) == 1)
         }
+        check(owned(uri, folder, false))
+        record.delete()
+        output.writeByte(1)
     }
 }

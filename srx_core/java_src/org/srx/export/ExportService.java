@@ -64,6 +64,16 @@ public final class ExportService {
         return app.uid;
     }
 
+    private static void verifyCopy(ExportFiles files, JSONObject file, int uid,
+                                   FileDescriptor fd, byte[] copied) throws Exception {
+        if (!hex(copied).equals(file.getString("digest"))
+                || !MessageDigest.isEqual(copied, ExportFiles.hash(fd))) throw new IOException("digest");
+        if (files.hasWriter(file)) throw new IOException("writer");
+        files.verify(fd, file);
+        Os.close(files.open(file));
+        if (uid != peer(files)) throw new SecurityException("revoked");
+    }
+
     private static void deliver(ExportFiles files, JSONObject file, JSONObject ledger) throws Exception {
         int uid = peer(files);
         try (LocalSocket socket = notifyClient(files.registry.client)) {
@@ -74,35 +84,47 @@ public final class ExportService {
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
                 DataInputStream in = new DataInputStream(socket.getInputStream());
                 socket.setFileDescriptorsForSend(new FileDescriptor[]{fd});
-                out.writeByte(3);
+                out.writeByte(4);
                 socket.setFileDescriptorsForSend(null);
                 out.writeUTF(file.getString("task"));
                 out.writeUTF(files.id);
                 out.writeUTF(files.registry.source);
                 out.writeUTF(file.getString("target"));
                 out.writeUTF(file.getString("mime"));
-                if (in.readUnsignedByte() == 0) {
-                    file.put("invalid", true);
+                out.writeUTF(file.optString("uri"));
+                int status = in.readUnsignedByte();
+                if (status != 1) {
+                    file.put(status == 0 ? "invalid" : "conflict", true);
                     if (uid == peer(files)) files.persist(ledger);
                     return;
                 }
                 byte[] copied = new byte[32];
                 in.readFully(copied);
-                if (!hex(copied).equals(file.getString("digest"))
-                        || !MessageDigest.isEqual(copied, ExportFiles.hash(fd))) throw new IOException("digest");
-                if (files.hasWriter(file)) throw new IOException("writer");
-                files.verify(fd, file);
-                Os.close(files.open(file));
-                if (uid != peer(files)) throw new SecurityException("revoked");
-                // 许可先落盘。确认丢失时保留冲突，不能用第二个 URI 重发。
-                String path = file.getString("path");
-                ledger.getJSONObject("queue").remove(path);
-                ledger.getJSONObject("issued").put(path, in.readUTF());
+                String uri = in.readUTF();
+                if (file.has("uri") && (!uri.equals(file.getString("uri"))
+                        || !hex(copied).equals(file.getString("digest")))) {
+                    file.put("conflict", true);
+                    if (uid == peer(files)) files.persist(ledger);
+                    return;
+                }
+                try {
+                    verifyCopy(files, file, uid, fd, copied);
+                } catch (Exception e) {
+                    out.writeByte(0);
+                    throw e;
+                }
+                // 先绑定唯一 URI，回执丢失时只允许复核同一份副本。
+                file.put("uri", uri);
                 files.persist(ledger);
                 if (uid != peer(files)) throw new SecurityException("revoked");
                 Os.close(files.open(file));
                 out.writeByte(1);
                 if (in.read() != 1) throw new IOException("unconfirmed");
+                if (uid != peer(files)) throw new SecurityException("revoked");
+                String path = file.getString("path");
+                ledger.getJSONObject("queue").remove(path);
+                ledger.getJSONObject("issued").put(path, uri);
+                files.persist(ledger);
             } finally {
                 Os.close(fd);
             }
