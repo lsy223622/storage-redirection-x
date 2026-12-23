@@ -18,18 +18,20 @@ sealed interface UpdateResult {
     data object Failed : UpdateResult
 }
 
+private const val REPOSITORY = "lsy223622/storage-redirection-x"
+internal const val PROJECT_REPOSITORY_URL = "https://github.com/$REPOSITORY"
+
 class UpdateRepository {
     companion object {
-        // GitHub Releases API 地址
-        private const val API_URL =
-            "https://api.github.com/repos/Kindness-Kismet/Storage-redirection-X-Public/releases"
+        private const val API_URL = "https://api.github.com/repos/$REPOSITORY/releases"
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 10_000
         private const val REQUEST_ACCEPT = "application/vnd.github+json"
         private const val REQUEST_USER_AGENT = "StorageRedirectX-Android/${BuildConfig.VERSION_NAME}"
 
-        private fun requestReleaseJson(url: String): String {
+        private fun requestReleaseJson(url: String): JsonElement? {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
@@ -39,8 +41,10 @@ class UpdateRepository {
 
             return try {
                 val responseCode = connection.responseCode
-                if (responseCode in 200..299) {
-                    connection.inputStream.bufferedReader().use { it.readText() }
+                if (responseCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                    null
+                } else if (responseCode in 200..299) {
+                    connection.inputStream.bufferedReader().use { JsonParser.parseReader(it) }
                 } else {
                     throw IllegalStateException("GitHub API error: code=$responseCode")
                 }
@@ -55,19 +59,18 @@ class UpdateRepository {
             try {
                 val installed = requireNotNull(parseVersion(BuildConfig.VERSION_NAME))
                 // 正式版单独查询，避免被大量测试版挤出列表首页。
-                val stable = requireNotNull(
-                    parseRelease(JsonParser.parseString(requestReleaseJson("$API_URL/latest")))
-                )
-                val candidate = when (channel) {
-                    UpdateChannel.STABLE -> stable
-                    UpdateChannel.TEST -> {
-                        val releases = JsonParser.parseString(
-                            requestReleaseJson("$API_URL?per_page=100")
-                        ).asJsonArray
-                        (releases.mapNotNull(::parseRelease) + stable).maxBy { it.version }
-                    }
+                val stable = requestReleaseJson("$API_URL/latest")?.let { requireNotNull(parseRelease(it)) }
+                val candidate = if (channel == UpdateChannel.STABLE && stable != null) {
+                    stable
+                } else {
+                    // 尚未发布正式版时 latest 返回 404，列表可区分空仓库、仅测试版与请求失败。
+                    val releases = requireNotNull(requestReleaseJson("$API_URL?per_page=100")).asJsonArray
+                    val available = releases.filter {
+                        channel == UpdateChannel.TEST || !it.asJsonObject["prerelease"].asBoolean
+                    }.mapNotNull(::parseRelease)
+                    (available + listOfNotNull(stable)).maxByOrNull { it.version }
                 }
-                if (candidate.version > installed) UpdateResult.Available(candidate.info)
+                if (candidate != null && candidate.version > installed) UpdateResult.Available(candidate.info)
                 else UpdateResult.UpToDate
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -82,13 +85,15 @@ private data class RemoteRelease(val version: ParsedVersion, val info: AppUpdate
 private fun parseRelease(value: JsonElement): RemoteRelease? {
     val json = value.asJsonObject
     if (json.get("draft").asBoolean) return null
+    val url = json.get("html_url").asString
+    require(url.startsWith("$PROJECT_REPOSITORY_URL/releases/tag/"))
     val tag = json.get("tag_name").asString.removePrefix("v")
     val version = parseVersion(tag) ?: return null
     return RemoteRelease(
         version,
         AppUpdateInfo(
             latestVersion = tag,
-            releaseUrl = json.get("html_url").asString,
+            releaseUrl = url,
             releaseNotes = json.get("body")?.takeUnless { it.isJsonNull }?.asString.orEmpty(),
         ),
     )

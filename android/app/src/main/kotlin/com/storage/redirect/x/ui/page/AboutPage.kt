@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.net.toUri
+import com.storage.redirect.x.data.repository.PROJECT_REPOSITORY_URL
 import com.storage.redirect.x.BuildConfig
 import com.storage.redirect.x.R
 import com.storage.redirect.x.ui.component.PAGE_GROUP_GAP
@@ -46,8 +47,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
-
-private const val PROJECT_REPOSITORY_URL = "https://github.com/Kindness-Kismet/Storage-redirection-X-Public"
 
 // 应用图标底板与图标尺寸，及其与顶栏的间距
 private val ABOUT_ICON_CONTAINER_SIZE = 88.dp
