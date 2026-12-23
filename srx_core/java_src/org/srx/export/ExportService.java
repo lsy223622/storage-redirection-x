@@ -6,7 +6,6 @@ import android.net.LocalSocketAddress;
 import android.os.SystemClock;
 import android.system.Os;
 import android.util.Log;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.DataInputStream;
@@ -25,7 +24,7 @@ import static org.srx.export.ExportRegistry.*;
 
 public final class ExportService {
     private static final String TAG = "SRXExport";
-    private final Map<String, Map<String, String>> observations = new HashMap<>();
+    private final Map<String, ExportQueue> queues = new HashMap<>();
 
     private static LocalSocket notifyClient(String client) throws Exception {
         String token = UUID.randomUUID().toString();
@@ -74,17 +73,23 @@ public final class ExportService {
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
                 DataInputStream in = new DataInputStream(socket.getInputStream());
                 socket.setFileDescriptorsForSend(new FileDescriptor[]{fd});
-                out.writeByte(1);
+                out.writeByte(2);
                 socket.setFileDescriptorsForSend(null);
+                out.writeUTF(file.getString("task"));
+                out.writeUTF(files.id);
+                out.writeUTF(files.registry.source);
                 out.writeUTF(file.getString("target"));
                 byte[] copied = new byte[32];
                 in.readFully(copied);
-                if (!MessageDigest.isEqual(copied, ExportFiles.hash(fd))) throw new IOException("digest");
+                if (!hex(copied).equals(file.getString("digest"))
+                        || !MessageDigest.isEqual(copied, ExportFiles.hash(fd))) throw new IOException("digest");
                 files.verify(fd, file);
                 Os.close(files.open(file));
                 if (uid != peer(files)) throw new SecurityException("revoked");
                 // 许可先落盘。确认丢失时保留冲突，不能用第二个 URI 重发。
-                ledger.getJSONObject("issued").put(file.getString("path"), in.readUTF());
+                String path = file.getString("path");
+                ledger.getJSONObject("queue").remove(path);
+                ledger.getJSONObject("issued").put(path, in.readUTF());
                 files.persist(ledger);
                 if (uid != peer(files)) throw new SecurityException("revoked");
                 Os.close(files.open(file));
@@ -100,27 +105,19 @@ public final class ExportService {
         String id = json(read(registry.record)).getString("id");
         active.add(id);
         if (!registry.valid(id)) {
-            observations.remove(id);
+            queues.remove(id);
             return;
         }
         if ((registry.info(registry.client).applicationInfo.flags & ApplicationInfo.FLAG_STOPPED) != 0) return;
         ExportFiles files = new ExportFiles(registry, id);
         JSONObject ledger = json(read(files.state));
         if (!id.equals(ledger.getString("id"))) return;
-        JSONArray inventory = files.scan();
-        Map<String, String> current = new HashMap<>();
-        Map<String, String> last = observations.put(id, current);
-        JSONObject ready = null;
-        for (int i = 0; i < inventory.length(); i++) {
-            JSONObject file = inventory.getJSONObject(i);
-            String path = file.getString("path");
-            if (!file.has("target") || file.getLong("modified") <= ledger.getLong("enabled")
-                    || ledger.getJSONObject("baseline").has(file.getString("inode"))
-                    || ledger.getJSONObject("issued").has(path)) continue;
-            String version = file.getString("version");
-            current.put(path, version);
-            if (ready == null && last != null && version.equals(last.get(path))) ready = file;
+        ExportQueue queue = queues.get(id);
+        if (queue == null) {
+            queue = new ExportQueue();
+            queues.put(id, queue);
         }
+        JSONObject ready = queue.next(files, ledger);
         if (ready != null) deliver(files, ready, ledger);
     }
 
@@ -143,7 +140,7 @@ public final class ExportService {
                     }
                 }
             }
-            observations.keySet().retainAll(active);
+            queues.keySet().retainAll(active);
             delay = failed ? Math.min(delay * 2, 120000) : 5000;
             SystemClock.sleep(delay);
         }

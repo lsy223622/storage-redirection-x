@@ -1,0 +1,101 @@
+package org.srx.export;
+
+import android.system.Os;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+final class ExportQueue {
+    private final Map<String, String> observations = new HashMap<>();
+    private final String boot;
+
+    ExportQueue() throws IOException {
+        boot = Files.readAllLines(Paths.get("/proc/sys/kernel/random/boot_id")).get(0);
+    }
+
+    private static String digest(ExportFiles files, JSONObject file) throws Exception {
+        FileDescriptor fd = files.open(file);
+        try {
+            byte[] hash = ExportFiles.hash(fd);
+            files.verify(fd, file);
+            return ExportRegistry.hex(hash);
+        } finally {
+            Os.close(fd);
+        }
+    }
+
+    private JSONObject enqueue(ExportFiles files, JSONObject file) throws Exception {
+        return file.put("task", UUID.randomUUID().toString()).put("boot", boot)
+                .put("digest", digest(files, file));
+    }
+
+    private boolean resume(ExportFiles files, JSONObject task, JSONObject file) throws Exception {
+        // 跨开机 ctime 可以变化，仍须匹配文件身份、大小、mtime 和内容。
+        String[] old = task.getString("version").split(":");
+        String[] now = file.getString("version").split(":");
+        for (int i = 0; i < 5; i++) {
+            if (!old[i].equals(now[i])) return false;
+        }
+        return task.getString("digest").equals(digest(files, file));
+    }
+
+    JSONObject next(ExportFiles files, JSONObject ledger) throws Exception {
+        JSONArray inventory = files.scan();
+        JSONObject queue = ledger.optJSONObject("queue");
+        if (queue == null) {
+            queue = new JSONObject();
+            ledger.put("queue", queue);
+        }
+        Set<String> present = new HashSet<>();
+        boolean changed = false;
+        JSONObject ready = null;
+        int admitted = 0;
+        for (int i = 0; i < inventory.length(); i++) {
+            JSONObject file = inventory.getJSONObject(i);
+            String path = file.getString("path");
+            if (!file.has("target") || file.getLong("modified") <= ledger.getLong("enabled")
+                    || ledger.getJSONObject("baseline").has(file.getString("inode"))
+                    || ledger.getJSONObject("issued").has(path)) continue;
+            present.add(path);
+            String version = file.getString("version");
+            if (!version.equals(observations.put(path, version))) continue;
+            JSONObject task = queue.optJSONObject(path);
+            if (task != null && !boot.equals(task.getString("boot"))) {
+                if (!resume(files, task, file)) continue;
+                task.put("version", version).put("boot", boot);
+                changed = true;
+            }
+            if (task == null || !version.equals(task.getString("version"))) {
+                if (admitted >= 8) continue;
+                admitted++;
+                task = enqueue(files, file);
+                queue.put(path, task);
+                changed = true;
+            }
+            if (ready == null && task.getString("target").equals(file.getString("target"))) ready = task;
+        }
+        observations.keySet().retainAll(present);
+        Iterator<String> keys = queue.keys();
+        while (keys.hasNext()) {
+            if (!present.contains(keys.next())) {
+                keys.remove();
+                changed = true;
+            }
+        }
+        if (changed) {
+            if (!files.registry.valid(files.id)) throw new SecurityException("revoked");
+            files.persist(ledger);
+        }
+        return ready;
+    }
+}

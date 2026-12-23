@@ -18,7 +18,11 @@ import android.provider.MediaStore.MediaColumns
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import android.util.AtomicFile
 import android.util.Log
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.FileDescriptor
@@ -78,7 +82,7 @@ class ExportJob : JobService() {
                 check(socket.peerCredentials.uid == 0)
                 socket.soTimeout = 120000
                 val input = DataInputStream(socket.inputStream)
-                check(input.read() == 1)
+                check(input.read() == 2)
                 val fd = requireNotNull(socket.ancillaryFileDescriptors?.singleOrNull())
                 try {
                     publish(socket, fd, input)
@@ -124,21 +128,66 @@ class ExportJob : JobService() {
         } == true
     }
 
-    private suspend fun publish(socket: LocalSocket, fd: FileDescriptor, input: DataInputStream) {
-        val stat = Os.fstat(fd)
-        check(OsConstants.S_ISREG(stat.st_mode) && stat.st_size > 0)
-        check(Os.fcntlInt(fd, OsConstants.F_GETFL, 0) and OsConstants.O_ACCMODE == OsConstants.O_RDONLY)
-        val target = input.readUTF()
-        val folder = target.substringBeforeLast('/') + "/"
-        require(folder.startsWith("Download/") && folder != "Download/" && ".." !in target.split('/'))
+    private fun requireGrant(source: String, grant: String) {
+        require(source.matches(Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")))
+        val file = File(noBackupFilesDir, "export_grants/$source.json")
+        check(JSONObject(file.readText()).getString("id") == grant)
+    }
+
+    private fun pending(record: AtomicFile, grant: String, target: String, folder: String): Uri {
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        if (record.baseFile.exists()) {
+            val saved = JSONObject(record.readFully().decodeToString())
+            check(saved.getString("grant") == grant && saved.getString("target") == target)
+            val uri = Uri.parse(saved.getString("uri"))
+            check(uri.toString().startsWith("$collection/") && owned(uri, folder, true))
+            return uri
+        }
         val values = ContentValues().apply {
             put(MediaColumns.RELATIVE_PATH, folder)
             put(MediaColumns.DISPLAY_NAME, target.substringAfterLast('/'))
             put(MediaColumns.IS_PENDING, 1)
         }
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        coroutineContext.ensureActive()
         val uri = requireNotNull(contentResolver.insert(collection, values))
+        try {
+            val saved = JSONObject().put("grant", grant).put("target", target).put("uri", uri.toString())
+            val stream = record.startWrite()
+            try {
+                stream.write(saved.toString().toByteArray())
+                record.finishWrite(stream)
+            } catch (e: IOException) {
+                record.failWrite(stream)
+                throw e
+            }
+            check(record.readFully().decodeToString() == saved.toString())
+            return uri
+        } catch (e: Exception) {
+            discard(record, uri, folder)
+            throw e
+        }
+    }
+
+    private fun discard(record: AtomicFile, uri: Uri, folder: String) {
+        if (owned(uri, folder, true)) {
+            check(contentResolver.delete(uri, "is_pending=1", null) == 1)
+            record.delete()
+        }
+    }
+
+    private suspend fun publish(socket: LocalSocket, fd: FileDescriptor, input: DataInputStream) {
+        val stat = Os.fstat(fd)
+        check(OsConstants.S_ISREG(stat.st_mode) && stat.st_size > 0)
+        check(Os.fcntlInt(fd, OsConstants.F_GETFL, 0) and OsConstants.O_ACCMODE == OsConstants.O_RDONLY)
+        val task = UUID.fromString(input.readUTF())
+        val grant = input.readUTF()
+        val source = input.readUTF()
+        val target = input.readUTF()
+        val folder = target.substringBeforeLast('/') + "/"
+        require(folder.startsWith("Download/") && folder != "Download/" && ".." !in target.split('/'))
+        coroutineContext.ensureActive()
+        requireGrant(source, grant)
+        val record = AtomicFile(File(noBackupFilesDir, "export_pending/$task.json"))
+        val uri = pending(record, grant, target, folder)
         var published = false
         try {
             check(owned(uri, folder, true))
@@ -148,16 +197,15 @@ class ExportJob : JobService() {
             check(input.read() == 1)
             coroutineContext.ensureActive()
             check(owned(uri, folder, true))
-            values.clear()
-            values.put(MediaColumns.IS_PENDING, 0)
+            requireGrant(source, grant)
+            val values = ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }
             check(contentResolver.update(uri, values, null, null) == 1)
             published = true
             check(owned(uri, folder, false))
+            record.delete()
             output.writeByte(1)
         } finally {
-            if (!published && owned(uri, folder, true)) {
-                check(contentResolver.delete(uri, "is_pending=1", null) == 1)
-            }
+            if (!published) discard(record, uri, folder)
         }
     }
 }

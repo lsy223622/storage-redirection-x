@@ -46,8 +46,12 @@ public final class ExportRegistry {
     }
 
     static String digest(byte[] data) throws Exception {
+        return hex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    static String hex(byte[] hash) {
         StringBuilder hex = new StringBuilder();
-        for (byte b : MessageDigest.getInstance("SHA-256").digest(data)) {
+        for (byte b : hash) {
             hex.append(Character.forDigit((b & 255) >> 4, 16)).append(Character.forDigit(b & 15, 16));
         }
         return hex.toString();
