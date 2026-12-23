@@ -16,6 +16,7 @@ boot_guard_wait() {
       rm -f "$BOOT_PENDING_FILE" "$MODDIR/.boot_fail_count"
       refresh_uid_map
       start_diagnostics_workers
+      start_export_service
       return 0
     fi
     i=$((i + 1))
@@ -29,4 +30,12 @@ boot_guard_wait() {
   refresh_uid_map
   start_diagnostics_workers
   return 0
+}
+
+start_export_service() {
+  (
+    umask 077
+    export CLASSPATH="$MODDIR/export.dex"
+    exec /system/bin/app_process /system/bin org.srx.export.ExportService
+  ) >>"$LOGS_DIR/export-service.log" 2>&1 &
 }

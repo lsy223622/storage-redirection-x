@@ -111,6 +111,7 @@ class ExportAuthorization(context: Context) {
                 val id = UUID.randomUUID().toString()
                 val data = JsonObject().apply {
                     addProperty("id", id)
+                    addProperty("delivery", 1)
                     addProperty("snapshot", expected.snapshot)
                     addProperty("binding", expected.binding)
                 }
@@ -132,7 +133,7 @@ class ExportAuthorization(context: Context) {
                 val file = grant(name)
                 if (!file.baseFile.exists()) return@withLock false
                 val data = JsonParser.parseString(file.readFully().decodeToString()).asJsonObject
-                if (!data.has("snapshot")) return@withLock false
+                if (data["delivery"]?.asInt != 1) return@withLock false
                 val expected = try {
                     binding(name, document, config)
                 } catch (_: PackageManager.NameNotFoundException) {

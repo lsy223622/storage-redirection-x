@@ -12,8 +12,8 @@ const ROOT: &str = "/storage/emulated/0";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Isolation {
-    package_name: String,
-    enabled: bool,
+    pub(super) package_name: String,
+    pub(super) enabled: bool,
     allowed_real_paths: Vec<String>,
     path_mappings: Vec<[String; 2]>,
 }
@@ -21,18 +21,18 @@ pub struct Isolation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
-    path: String,
-    media_type: MediaType,
-    pending: bool,
+    pub(super) path: String,
+    pub(super) media_type: MediaType,
+    pub(super) pending: bool,
 }
 
-struct Routes {
+pub(super) struct Routes {
     real: Vec<(RealPathRuleKind, String)>,
     mappings: Vec<(String, String)>,
 }
 
 impl Routes {
-    fn new(config: Isolation) -> Result<Self, String> {
+    pub(super) fn new(config: Isolation) -> Result<Self, String> {
         let real = config
             .allowed_real_paths
             .iter()
@@ -53,7 +53,7 @@ impl Routes {
         Ok(Self { real, mappings })
     }
 
-    fn conflict(&self, path: &str) -> Option<&'static str> {
+    pub(super) fn conflict(&self, path: &str) -> Option<&'static str> {
         let full = format!("{ROOT}/{path}");
         if self.mappings.iter().any(|(from, _)| {
             full == *from || full.strip_prefix(from).is_some_and(|s| s.starts_with('/'))
@@ -96,7 +96,7 @@ fn collection(target: &str, media: MediaType) -> Option<&'static str> {
     }
 }
 
-fn evaluate(rules: &[Compiled<'_>], routes: &Routes, s: &Sample) -> Value {
+pub(super) fn evaluate(rules: &[Compiled<'_>], routes: &Routes, s: &Sample) -> Value {
     if !valid_path(&s.path) {
         return json!({"reason":"unsafe_path"});
     }

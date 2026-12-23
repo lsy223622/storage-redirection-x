@@ -121,11 +121,15 @@ public final class ExportRegistry {
         Files.createDirectories(directory.toPath());
         Os.chmod(directory.getPath(), 0700);
         File temp = File.createTempFile("txn", null, directory);
-        try (FileOutputStream stream = new FileOutputStream(temp)) {
-            stream.write(bytes);
-            stream.getFD().sync();
+        try {
+            try (FileOutputStream stream = new FileOutputStream(temp)) {
+                stream.write(bytes);
+                stream.getFD().sync();
+            }
+            Os.rename(temp.getPath(), file.getPath());
+        } finally {
+            Files.deleteIfExists(temp.toPath());
         }
-        Os.rename(temp.getPath(), file.getPath());
         FileDescriptor fd = Os.open(directory.getPath(), OsConstants.O_RDONLY, 0);
         try {
             Os.fsync(fd);
@@ -140,6 +144,9 @@ public final class ExportRegistry {
         JSONObject data = json(grant);
         if (!UUID.fromString(id).toString().equals(data.getString("id"))
                 || !snapshot().equals(data.getString("snapshot"))) throw new SecurityException("stale");
+        if (data.getInt("delivery") != 1) throw new SecurityException("confirmation");
+        new ExportFiles(this, id).baseline();
+        if (!snapshot().equals(data.getString("snapshot"))) throw new SecurityException("changed");
         save(record, grant);
     }
 
@@ -147,7 +154,7 @@ public final class ExportRegistry {
         if (!record.isFile() || !local.isFile()) return false;
         byte[] grant = read(record);
         JSONObject data = json(grant);
-        return id.equals(data.getString("id")) && MessageDigest.isEqual(grant, read(local))
+        return data.optInt("delivery") == 1 && id.equals(data.getString("id")) && MessageDigest.isEqual(grant, read(local))
                 && snapshot().equals(data.getString("snapshot"));
     }
 
@@ -166,6 +173,7 @@ public final class ExportRegistry {
                 return;
             case "revoke":
                 Files.deleteIfExists(registry.record.toPath());
+                Files.deleteIfExists(new File(registry.record.getParent(), registry.source + ".state").toPath());
                 break;
             default:
                 throw new IllegalArgumentException();

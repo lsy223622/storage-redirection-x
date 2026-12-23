@@ -1,3 +1,4 @@
+mod inventory;
 mod legacy;
 mod model;
 #[path = "../../platform/paths.rs"]
@@ -27,6 +28,11 @@ enum Request {
     },
     Import {
         document: Document,
+    },
+    Inventory {
+        document: Document,
+        isolation: Isolation,
+        uid: u32,
     },
     Preview {
         document: Document,
@@ -65,6 +71,11 @@ fn process(request: Request) -> Result<Value, String> {
             }
             Ok(json!({"authorized":false,"document":document}))
         }
+        Request::Inventory {
+            document,
+            isolation,
+            uid,
+        } => inventory::inventory(document, isolation, uid),
         Request::Preview {
             document,
             isolation,

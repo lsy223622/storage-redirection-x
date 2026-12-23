@@ -1,0 +1,136 @@
+package org.srx.export;
+
+import android.os.Build;
+import android.system.Os;
+import android.system.StructStat;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Iterator;
+
+import static android.system.OsConstants.*;
+import static org.srx.export.ExportRegistry.*;
+
+final class ExportFiles {
+    final ExportRegistry registry;
+    final String id;
+    final File state;
+    private final int uid;
+
+    ExportFiles(ExportRegistry registry, String id) throws Exception {
+        this.registry = registry;
+        this.id = java.util.UUID.fromString(id).toString();
+        state = new File(registry.record.getParent(), registry.source + ".state");
+        uid = registry.info(registry.source).applicationInfo.uid;
+    }
+
+    private JSONObject request() throws Exception {
+        JSONObject doc = json(read(registry.draft));
+        JSONObject config = json(read(registry.config)).getJSONObject("users").getJSONObject("0");
+        JSONObject paths = config.optJSONObject("path_mappings");
+        JSONArray pairs = new JSONArray();
+        if (paths != null) {
+            Iterator<String> keys = paths.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                pairs.put(new JSONArray().put(key).put(paths.getString(key)));
+            }
+        }
+        JSONObject isolation = new JSONObject().put("package_name", registry.source)
+                .put("enabled", config.getBoolean("enabled")).put("path_mappings", pairs)
+                .put("allowed_real_paths", config.opt("allowed_real_paths") == null
+                        ? new JSONArray() : config.getJSONArray("allowed_real_paths"));
+        return new JSONObject().put("inventory", new JSONObject().put("document", doc)
+                .put("uid", uid).put("isolation", isolation));
+    }
+
+    JSONArray scan() throws Exception {
+        byte[] input = request().toString().getBytes(StandardCharsets.UTF_8);
+        File tool = new File(MODULE, "bin/" + Build.SUPPORTED_ABIS[0] + "/srx_export");
+        Process process = new ProcessBuilder(tool.getPath()).redirectErrorStream(true).start();
+        try {
+            try (OutputStream out = process.getOutputStream()) {
+                out.write(input);
+            }
+            ByteArrayOutputStream result = new ByteArrayOutputStream();
+            try (InputStream stream = process.getInputStream()) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = stream.read(buf)) != -1) result.write(buf, 0, n);
+            }
+            if (process.waitFor() != 0) throw new IOException("inventory");
+            return json(result.toByteArray()).getJSONArray("files");
+        } finally {
+            process.destroy();
+        }
+    }
+
+    void baseline() throws Exception {
+        long enabled = System.currentTimeMillis();
+        JSONArray files = scan();
+        JSONObject previous = new JSONObject();
+        for (int i = 0; i < files.length(); i++) {
+            previous.put(files.getJSONObject(i).getString("inode"), true);
+        }
+        persist(new JSONObject().put("id", id).put("baseline", previous)
+                .put("enabled", enabled).put("issued", new JSONObject()));
+    }
+
+    void persist(JSONObject ledger) throws Exception {
+        byte[] data = ledger.toString().getBytes(StandardCharsets.UTF_8);
+        if (data.length > 1048576) throw new IOException("ledger_limit");
+        save(state, data);
+    }
+
+    // 每一级都在已打开的父目录上解析，不跟随来源控制的链接。
+    FileDescriptor open(JSONObject file) throws Exception {
+        String path = "data/media/0/Android/data/" + registry.source + "/sdcard/" + file.getString("path");
+        Method number = FileDescriptor.class.getDeclaredMethod("getInt$");
+        number.setAccessible(true);
+        FileDescriptor fd = Os.open("/", O_RDONLY | O_CLOEXEC, 0);
+        try {
+            for (String part : path.split("/")) {
+                if (part.equals("..") || part.equals(".") || part.isEmpty()) throw new SecurityException();
+                FileDescriptor next = Os.open("/proc/self/fd/" + number.invoke(fd) + "/" + part,
+                        O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0);
+                Os.close(fd);
+                fd = next;
+            }
+            verify(fd, file);
+            return fd;
+        } catch (Exception e) {
+            Os.close(fd);
+            throw e;
+        }
+    }
+
+    void verify(FileDescriptor fd, JSONObject file) throws Exception {
+        StructStat s = Os.fstat(fd);
+        String version = s.st_dev + ":" + s.st_ino + ":" + s.st_size + ":" + s.st_mtim.tv_sec
+                + ":" + s.st_mtim.tv_nsec + ":" + s.st_ctim.tv_sec + ":" + s.st_ctim.tv_nsec;
+        if (!S_ISREG(s.st_mode) || s.st_nlink != 1 || s.st_uid != uid || s.st_size <= 0
+                || !version.equals(file.getString("version"))) throw new IOException("changed");
+    }
+
+    static byte[] hash(FileDescriptor fd) throws Exception {
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[262144];
+        long length = Os.fstat(fd).st_size;
+        for (long offset = 0; offset < length;) {
+            int n = Os.pread(fd, buf, 0, (int) Math.min(length - offset, buf.length), offset);
+            if (n <= 0) throw new IOException("short_read");
+            sha.update(buf, 0, n);
+            offset += n;
+        }
+        return sha.digest();
+    }
+}

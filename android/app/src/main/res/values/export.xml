@@ -45,8 +45,8 @@
     <string name="export_authorized">Authorized</string>
     <string name="export_draft">Not authorized</string>
     <string name="export_confirm">Confirm public copies</string>
-    <string name="export_risk">Allow matching files to be copied to shared storage. Other apps may read them and copies can survive uninstall.</string>
-    <string name="export_stage">This version records consent only. Automatic copying is pending.</string>
+    <string name="export_risk">Only new files will be copied. Existing files stay isolated. Allow matching files to be copied to shared storage. Other apps may read them and copies can survive uninstall.</string>
+    <string name="export_stage">Background export uses Download subfolders, keeps both names on conflicts and retains the first copy. Match by name, path or extension, or select all files.</string>
     <string name="export_conflict">Check app identity, isolation and path conflicts</string>
     <string name="export_reset">Saving changes revokes current consent</string>
     <string name="export_remove">Delete this rule?</string>

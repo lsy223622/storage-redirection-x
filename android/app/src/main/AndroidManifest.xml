@@ -18,6 +18,14 @@
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.App"
         android:supportsRtl="true">
+        <receiver
+            android:name=".data.service.ExportNotice"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <service
+            android:name=".data.service.ExportJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

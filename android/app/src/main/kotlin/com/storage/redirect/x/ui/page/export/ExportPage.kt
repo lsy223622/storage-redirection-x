@@ -207,17 +207,22 @@ internal fun ExportPage(
                     })
                 }
                 if (current != null && rules.isNotEmpty()) {
+                    val enabled = rules.filter { it.flag("enabled") }
+                    val canDeliver = enabled.all {
+                        it.text("target").startsWith("Download/") && it.text("on_change") == "keep_first" &&
+                            it.text("on_conflict") == "keep_both" &&
+                            it["match"].takeUnless { filter -> filter.isJsonNull }?.asJsonObject?.text("field") != "media_type"
+                    }
                     Card(Modifier.fillMaxWidth()) {
                         val summary = stringResource(if (authorized) R.string.export_authorized else R.string.export_draft)
                         val risk = stringResource(R.string.export_risk)
-                        val enabled = rules.filter { it.flag("enabled") }
                         BasicComponent(
                             title = stringResource(R.string.export_authorization),
                             summary = summary,
                             endActions = {
                                 TextButton(
                                     text = stringResource(if (authorized) R.string.export_revoke else R.string.export_authorize),
-                                    enabled = !busy && (authorized || enabled.isNotEmpty()),
+                                    enabled = !busy && (authorized || canDeliver && enabled.isNotEmpty()),
                                     onClick = {
                                         if (authorized) perform {
                                             consent.revoke(packageName)
@@ -239,7 +244,7 @@ internal fun ExportPage(
                             },
                         )
                     }
-                    Text(stringResource(R.string.export_stage), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    if (!canDeliver) Text(stringResource(R.string.export_stage), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     if (authorized) Text(stringResource(R.string.export_reset), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
                 if (busy) Text(stringResource(R.string.export_loading))

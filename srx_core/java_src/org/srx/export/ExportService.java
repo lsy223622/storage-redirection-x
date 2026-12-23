@@ -1,0 +1,160 @@
+package org.srx.export;
+
+import android.content.pm.ApplicationInfo;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
+import android.os.SystemClock;
+import android.system.Os;
+import android.util.Log;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileLock;
+import java.security.MessageDigest;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.srx.export.ExportRegistry.*;
+
+public final class ExportService {
+    private static final String TAG = "SRXExport";
+    private final Map<String, Map<String, String>> observations = new HashMap<>();
+
+    private static LocalSocket notifyClient(String client) throws Exception {
+        String token = UUID.randomUUID().toString();
+        Process am = new ProcessBuilder("/system/bin/am", "broadcast", "--user", "0",
+                "--exclude-stopped-packages", "-n", client + "/com.storage.redirect.x.data.service.ExportNotice",
+                "--es", "token", token).redirectErrorStream(true).start();
+        am.getOutputStream().close();
+        // am 的 Binder 事务不能继承模块私有日志文件。
+        new Thread(() -> {
+            try (java.io.InputStream stream = am.getInputStream()) {
+                byte[] buffer = new byte[1024];
+                while (stream.read(buffer) != -1) { }
+            } catch (IOException e) {
+                Log.w(TAG, "notice", e);
+            }
+        }).start();
+        long end = SystemClock.elapsedRealtime() + 30000;
+        do {
+            LocalSocket socket = new LocalSocket();
+            try {
+                socket.connect(new LocalSocketAddress("srx.export." + token));
+                socket.setSoTimeout(120000);
+                return socket;
+            } catch (IOException e) {
+                socket.close();
+                SystemClock.sleep(200);
+            }
+        } while (SystemClock.elapsedRealtime() < end);
+        throw new IOException("notice_timeout");
+    }
+
+    private static int peer(ExportFiles files) throws Exception {
+        ExportRegistry registry = files.registry;
+        if (!registry.valid(files.id)) throw new SecurityException("revoked");
+        ApplicationInfo app = registry.info(registry.client).applicationInfo;
+        if ((app.flags & ApplicationInfo.FLAG_STOPPED) != 0) throw new IOException("stopped");
+        return app.uid;
+    }
+
+    private static void deliver(ExportFiles files, JSONObject file, JSONObject ledger) throws Exception {
+        int uid = peer(files);
+        try (LocalSocket socket = notifyClient(files.registry.client)) {
+            if (socket.getPeerCredentials().getUid() != uid || uid != peer(files)) throw new SecurityException();
+            FileDescriptor fd = files.open(file);
+            try {
+                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                socket.setFileDescriptorsForSend(new FileDescriptor[]{fd});
+                out.writeByte(1);
+                socket.setFileDescriptorsForSend(null);
+                out.writeUTF(file.getString("target"));
+                byte[] copied = new byte[32];
+                in.readFully(copied);
+                if (!MessageDigest.isEqual(copied, ExportFiles.hash(fd))) throw new IOException("digest");
+                files.verify(fd, file);
+                Os.close(files.open(file));
+                if (uid != peer(files)) throw new SecurityException("revoked");
+                // 许可先落盘。确认丢失时保留冲突，不能用第二个 URI 重发。
+                ledger.getJSONObject("issued").put(file.getString("path"), in.readUTF());
+                files.persist(ledger);
+                if (uid != peer(files)) throw new SecurityException("revoked");
+                Os.close(files.open(file));
+                out.writeByte(1);
+                if (in.read() != 1) throw new IOException("unconfirmed");
+            } finally {
+                Os.close(fd);
+            }
+        }
+    }
+
+    private void check(ExportRegistry registry, java.util.Set<String> active) throws Exception {
+        String id = json(read(registry.record)).getString("id");
+        active.add(id);
+        if (!registry.valid(id)) {
+            observations.remove(id);
+            return;
+        }
+        if ((registry.info(registry.client).applicationInfo.flags & ApplicationInfo.FLAG_STOPPED) != 0) return;
+        ExportFiles files = new ExportFiles(registry, id);
+        JSONObject ledger = json(read(files.state));
+        if (!id.equals(ledger.getString("id"))) return;
+        JSONArray inventory = files.scan();
+        Map<String, String> current = new HashMap<>();
+        Map<String, String> last = observations.put(id, current);
+        JSONObject ready = null;
+        for (int i = 0; i < inventory.length(); i++) {
+            JSONObject file = inventory.getJSONObject(i);
+            String path = file.getString("path");
+            if (!file.has("target") || file.getLong("modified") <= ledger.getLong("enabled")
+                    || ledger.getJSONObject("baseline").has(file.getString("inode"))
+                    || ledger.getJSONObject("issued").has(path)) continue;
+            String version = file.getString("version");
+            current.put(path, version);
+            if (ready == null && last != null && version.equals(last.get(path))) ready = file;
+        }
+        if (ready != null) deliver(files, ready, ledger);
+    }
+
+    private void run() {
+        long delay = 5000;
+        while (MODULE.isDirectory() && !new File(MODULE, "disable").exists() && !new File(MODULE, "remove").exists()) {
+            boolean failed = false;
+            java.util.Set<String> active = new java.util.HashSet<>();
+            for (String client : new String[]{"com.storage.redirect.x", "com.storage.redirect.x.debug"}) {
+                File[] records = new File(STATE, client).listFiles();
+                if (records == null) continue;
+                for (File file : records) {
+                    String name = file.getName();
+                    if (!name.endsWith(".json")) continue;
+                    try {
+                        check(new ExportRegistry(client, name.substring(0, name.length() - 5)), active);
+                    } catch (Exception e) {
+                        if (delay == 5000) Log.w(TAG, "delivery paused", e);
+                        failed = true;
+                    }
+                }
+            }
+            observations.keySet().retainAll(active);
+            delay = failed ? Math.min(delay * 2, 120000) : 5000;
+            SystemClock.sleep(delay);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (Os.getuid() != 0) throw new SecurityException();
+        Os.umask(0077);
+        try (RandomAccessFile lock = new RandomAccessFile(new File(MODULE, ".export.lock"), "rw");
+             FileLock lease = lock.getChannel().tryLock()) {
+            if (lease != null) new ExportService().run();
+        }
+    }
+}
