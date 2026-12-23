@@ -15,7 +15,10 @@ import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
 
 import static android.system.OsConstants.*;
 import static org.srx.export.ExportRegistry.*;
@@ -31,7 +34,7 @@ final class ExportFiles {
         uid = registry.info(registry.source).applicationInfo.uid;
     }
 
-    private JSONObject request() throws Exception {
+    JSONArray scan(boolean baseline) throws Exception {
         JSONObject doc = json(read(registry.draft));
         JSONObject config = json(read(registry.config)).getJSONObject("users").getJSONObject("0");
         JSONObject paths = config.optJSONObject("path_mappings");
@@ -47,12 +50,32 @@ final class ExportFiles {
                 .put("enabled", config.getBoolean("enabled")).put("path_mappings", pairs)
                 .put("allowed_real_paths", config.opt("allowed_real_paths") == null
                         ? new JSONArray() : config.getJSONArray("allowed_real_paths"));
-        return new JSONObject().put("inventory", new JSONObject().put("document", doc)
-                .put("uid", uid).put("isolation", isolation));
+        JSONObject request = new JSONObject().put("document", doc).put("uid", uid)
+                .put("isolation", isolation).put("baseline", baseline);
+        return execute("inventory", request).getJSONArray("files");
     }
 
-    JSONArray scan() throws Exception {
-        byte[] input = request().toString().getBytes(StandardCharsets.UTF_8);
+    Set<Long> writers(List<JSONObject> files) throws Exception {
+        Set<Long> busy = new HashSet<>();
+        if (files.isEmpty()) return busy;
+        JSONArray identities = new JSONArray();
+        for (JSONObject file : files) {
+            String version = file.getString("version");
+            long device = Long.parseLong(version.substring(0, version.indexOf(':')));
+            identities.put(new JSONArray().put(device).put(file.getLong("inode")));
+        }
+        JSONObject request = new JSONObject().put("uid", uid).put("files", identities);
+        JSONArray result = execute("writers", request).getJSONArray("busy");
+        for (int i = 0; i < result.length(); i++) busy.add(result.getLong(i));
+        return busy;
+    }
+
+    boolean hasWriter(JSONObject file) throws Exception {
+        return !writers(java.util.Collections.singletonList(file)).isEmpty();
+    }
+
+    private JSONObject execute(String operation, JSONObject request) throws Exception {
+        byte[] input = new JSONObject().put(operation, request).toString().getBytes(StandardCharsets.UTF_8);
         File tool = new File(MODULE, "bin/" + Build.SUPPORTED_ABIS[0] + "/srx_export");
         Process process = new ProcessBuilder(tool.getPath()).redirectErrorStream(true).start();
         try {
@@ -65,8 +88,8 @@ final class ExportFiles {
                 int n;
                 while ((n = stream.read(buf)) != -1) result.write(buf, 0, n);
             }
-            if (process.waitFor() != 0) throw new IOException("inventory");
-            return json(result.toByteArray()).getJSONArray("files");
+            if (process.waitFor() != 0) throw new IOException(operation);
+            return json(result.toByteArray());
         } finally {
             process.destroy();
         }
@@ -75,7 +98,7 @@ final class ExportFiles {
     void baseline() throws Exception {
         String ctime = registry.changeTime();
         long enabled = System.currentTimeMillis();
-        JSONArray files = scan();
+        JSONArray files = scan(true);
         JSONObject previous = new JSONObject();
         for (int i = 0; i < files.length(); i++) {
             previous.put(files.getJSONObject(i).getString("inode"), true);

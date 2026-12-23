@@ -68,6 +68,7 @@ public final class ExportService {
         int uid = peer(files);
         try (LocalSocket socket = notifyClient(files.registry.client)) {
             if (socket.getPeerCredentials().getUid() != uid || uid != peer(files)) throw new SecurityException();
+            if (files.hasWriter(file)) return;
             FileDescriptor fd = files.open(file);
             try {
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
@@ -83,6 +84,7 @@ public final class ExportService {
                 in.readFully(copied);
                 if (!hex(copied).equals(file.getString("digest"))
                         || !MessageDigest.isEqual(copied, ExportFiles.hash(fd))) throw new IOException("digest");
+                if (files.hasWriter(file)) throw new IOException("writer");
                 files.verify(fd, file);
                 Os.close(files.open(file));
                 if (uid != peer(files)) throw new SecurityException("revoked");

@@ -32,18 +32,23 @@ fn scan(root: &str, recursive: bool, uid: u32) -> io::Result<Vec<Value>> {
             if entries > 4096 {
                 return Err(io::Error::other("inventory_limit"));
             }
-            let name = entry?
+            let entry = entry?;
+            let name = entry
                 .file_name()
                 .into_string()
                 .map_err(|_| io::Error::other("encoding"))?;
-            let file = child(&parent, &name)?;
-            let m = file.metadata()?;
+            let m = entry.metadata()?;
             if m.dev() != device {
                 continue;
             }
             let path = format!("{prefix}{name}");
             if m.is_dir() && recursive {
-                stack.push((file, format!("{path}/")));
+                let directory = child(&parent, &name)?;
+                let current = directory.metadata()?;
+                if current.dev() != device || current.ino() != m.ino() || !current.is_dir() {
+                    return Err(io::Error::other("directory_changed"));
+                }
+                stack.push((directory, format!("{path}/")));
             } else if m.is_file() && m.nlink() == 1 && m.uid() == uid && m.size() > 0 {
                 files.push(json!({
                     "path":path, "inode":m.ino(), "modified":m.mtime()*1000+m.mtime_nsec()/1_000_000,
@@ -55,7 +60,12 @@ fn scan(root: &str, recursive: bool, uid: u32) -> io::Result<Vec<Value>> {
     Ok(files)
 }
 
-pub fn inventory(doc: Document, config: Isolation, uid: u32) -> Result<Value, String> {
+pub fn inventory(
+    doc: Document,
+    config: Isolation,
+    uid: u32,
+    baseline: bool,
+) -> Result<Value, String> {
     if unsafe { libc::geteuid() } != 0 || !config.enabled || config.package_name != doc.package_name
     {
         return Err("isolation_required".into());
@@ -93,6 +103,10 @@ pub fn inventory(doc: Document, config: Isolation, uid: u32) -> Result<Value, St
             if seen.len() > 4096 {
                 return Err("inventory_limit".into());
             }
+            if baseline {
+                candidates.push(json!({"inode": file["inode"]}));
+                continue;
+            }
             file["path"] = json!(path);
             if valid_path(&path) {
                 let result = evaluate(
@@ -106,10 +120,59 @@ pub fn inventory(doc: Document, config: Isolation, uid: u32) -> Result<Value, St
                 );
                 if result["reason"] == "matched" && result["target_access"] == false {
                     file["target"] = result["target"].clone();
+                    candidates.push(file);
                 }
             }
-            candidates.push(file);
         }
     }
     Ok(json!({"files":candidates}))
+}
+
+// 只检查来源 UID 的进程；改名后的旧句柄仍按打开的文件身份匹配。
+pub fn writers(uid: u32, files: std::collections::HashSet<[u64; 2]>) -> io::Result<Vec<u64>> {
+    let mut busy = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        let mut check = || -> io::Result<()> {
+            if entry.metadata()?.uid() != uid {
+                return Ok(());
+            }
+            let root = entry.path();
+            for fd in std::fs::read_dir(root.join("fd"))? {
+                let fd = fd?;
+                let meta = match std::fs::metadata(fd.path()) {
+                    Ok(meta) => meta,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
+                if !files.contains(&[meta.dev(), meta.ino()]) {
+                    continue;
+                }
+                let info = std::fs::read_to_string(root.join("fdinfo").join(fd.file_name()))?;
+                let flags = info
+                    .lines()
+                    .find_map(|line| line.strip_prefix("flags:"))
+                    .and_then(|s| i32::from_str_radix(s.trim(), 8).ok())
+                    .ok_or_else(|| io::Error::other("fd_flags"))?;
+                if flags & libc::O_ACCMODE != libc::O_RDONLY {
+                    busy.push(meta.ino());
+                }
+            }
+            Ok(())
+        };
+        match check() {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !entry.path().exists() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(busy)
 }

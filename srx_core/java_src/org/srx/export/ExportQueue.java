@@ -5,6 +5,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.FileDescriptor;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -47,7 +48,7 @@ final class ExportQueue {
     }
 
     JSONObject next(ExportFiles files, JSONObject ledger) throws Exception {
-        JSONArray inventory = files.scan();
+        JSONArray inventory = files.scan(false);
         JSONObject queue = ledger.optJSONObject("queue");
         if (queue == null) {
             queue = new JSONObject();
@@ -56,19 +57,30 @@ final class ExportQueue {
         Set<String> present = new HashSet<>();
         boolean changed = false;
         JSONObject ready = null;
-        int admitted = 0;
+        ArrayList<JSONObject> stable = new ArrayList<>();
         for (int i = 0; i < inventory.length(); i++) {
             JSONObject file = inventory.getJSONObject(i);
             String path = file.getString("path");
-            if (!file.has("target") || file.getLong("modified") <= ledger.getLong("enabled")
+            if (file.getLong("modified") <= ledger.getLong("enabled")
                     || ledger.getJSONObject("baseline").has(file.getString("inode"))
                     || ledger.getJSONObject("issued").has(path)) continue;
             present.add(path);
             String version = file.getString("version");
-            if (!version.equals(observations.put(path, version))) continue;
+            if (version.equals(observations.put(path, version))) stable.add(file);
+        }
+        Set<Long> busy = files.writers(stable);
+        int admitted = 0;
+        for (JSONObject file : stable) {
+            String path = file.getString("path");
+            String version = file.getString("version");
             JSONObject task = queue.optJSONObject(path);
+            if (task != null && task.optBoolean("conflict")) continue;
+            if (admitted >= 8) break;
+            if (busy.contains(file.getLong("inode"))) {
+                observations.remove(path);
+                continue;
+            }
             if (task != null && !boot.equals(task.getString("boot"))) {
-                if (task.optBoolean("conflict")) continue;
                 if (!resume(files, task, file)) {
                     task.put("conflict", true);
                     changed = true;
@@ -78,7 +90,6 @@ final class ExportQueue {
                 changed = true;
             }
             if (task == null || !version.equals(task.getString("version"))) {
-                if (admitted >= 8) continue;
                 admitted++;
                 task = enqueue(files, file);
                 queue.put(path, task);

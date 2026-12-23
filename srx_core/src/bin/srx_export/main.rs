@@ -29,10 +29,15 @@ enum Request {
     Import {
         document: Document,
     },
+    Writers {
+        uid: u32,
+        files: std::collections::HashSet<[u64; 2]>,
+    },
     Inventory {
         document: Document,
         isolation: Isolation,
         uid: u32,
+        baseline: bool,
     },
     Preview {
         document: Document,
@@ -71,11 +76,16 @@ fn process(request: Request) -> Result<Value, String> {
             }
             Ok(json!({"authorized":false,"document":document}))
         }
+        Request::Writers { uid, files } => {
+            let busy = inventory::writers(uid, files).map_err(|e| e.to_string())?;
+            Ok(json!({"busy":busy}))
+        }
         Request::Inventory {
             document,
             isolation,
             uid,
-        } => inventory::inventory(document, isolation, uid),
+            baseline,
+        } => inventory::inventory(document, isolation, uid, baseline),
         Request::Preview {
             document,
             isolation,
