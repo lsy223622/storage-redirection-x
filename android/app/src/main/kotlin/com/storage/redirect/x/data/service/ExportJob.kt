@@ -23,6 +23,7 @@ import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.AtomicFile
 import android.util.Log
+import com.storage.redirect.x.data.repository.ExportAuthorization
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -137,12 +138,6 @@ class ExportJob : JobService() {
         } == true
     }
 
-    private fun requireGrant(source: String, grant: String) {
-        require(source.matches(Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")))
-        val file = File(noBackupFilesDir, "export_grants/$source.json")
-        check(JSONObject(file.readText()).getString("id") == grant)
-    }
-
     private fun matchesMedia(fd: FileDescriptor, mime: String): Boolean {
         if (mime.isEmpty()) return true
         if (mime.startsWith("image/")) {
@@ -239,7 +234,7 @@ class ExportJob : JobService() {
         val folder = target.substringBeforeLast('/') + "/"
         require(folder.count { it == '/' } >= 2 && ".." !in target.split('/'))
         coroutineContext.ensureActive()
-        requireGrant(source, grant)
+        val authorization = ExportAuthorization(this)
         val output = DataOutputStream(socket.outputStream)
         if (!matchesMedia(fd, mime)) {
             output.writeByte(0)
@@ -247,10 +242,12 @@ class ExportJob : JobService() {
         }
         Os.lseek(fd, 0, OsConstants.SEEK_SET)
         val record = AtomicFile(File(noBackupFilesDir, "export_pending/$task.json"))
-        val uri = if (proposal.isEmpty()) {
-            pending(record, grant, target, folder, mime)
-        } else {
-            Uri.parse(proposal).also { check(proposal.startsWith("${collection(folder, mime)}/")) }
+        val uri = authorization.withGrant(source, grant) {
+            if (proposal.isEmpty()) {
+                pending(record, grant, target, folder, mime)
+            } else {
+                Uri.parse(proposal).also { check(proposal.startsWith("${collection(folder, mime)}/")) }
+            }
         }
         val isPending = owned(uri, folder, true)
         if (!isPending && (proposal.isEmpty() || !owned(uri, folder, false))) {
@@ -271,18 +268,19 @@ class ExportJob : JobService() {
             check(decision == 1)
             coroutineContext.ensureActive()
         } finally {
-            if (isPending && (canDiscard || !File(noBackupFilesDir, "export_grants/$source.json").exists())) {
-                discard(record, uri, folder)
+            if (isPending && canDiscard) {
+                authorization.withGrant(source, grant) { discard(record, uri, folder) }
             }
         }
-        if (isPending) {
-            check(owned(uri, folder, true))
-            requireGrant(source, grant)
-            val values = ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }
-            check(contentResolver.update(uri, values, "is_pending=1", null) == 1)
+        authorization.withGrant(source, grant) {
+            if (isPending) {
+                check(owned(uri, folder, true))
+                val values = ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }
+                check(contentResolver.update(uri, values, "is_pending=1", null) == 1)
+            }
+            check(owned(uri, folder, false))
+            record.delete()
         }
-        check(owned(uri, folder, false))
-        record.delete()
         output.writeByte(1)
     }
 }

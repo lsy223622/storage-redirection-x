@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Process
 import android.os.UserHandle
+import android.net.Uri
+import android.provider.MediaStore
 import android.util.AtomicFile
 import com.google.gson.JsonParser
 import com.google.gson.JsonObject
@@ -108,6 +110,7 @@ class ExportAuthorization(context: Context) {
             lock.withLock {
                 val file = grant(name)
                 require(binding(name, document, config) == expected)
+                remove(name)
                 val id = UUID.randomUUID().toString()
                 val data = JsonObject().apply {
                     addProperty("id", id)
@@ -131,7 +134,10 @@ class ExportAuthorization(context: Context) {
         withContext(Dispatchers.IO) {
             lock.withLock {
                 val file = grant(name)
-                if (!file.baseFile.exists()) return@withLock false
+                if (!file.baseFile.exists()) {
+                    remove(name)
+                    return@withLock false
+                }
                 val data = JsonParser.parseString(file.readFully().decodeToString()).asJsonObject
                 if (data["delivery"]?.asInt != 1) return@withLock false
                 val expected = try {
@@ -153,13 +159,52 @@ class ExportAuthorization(context: Context) {
         lock.withLock { remove(name) }
     }
 
+    // 与撤销串行化，只保护创建和发布，不在复制或等待模块时持锁。
+    internal suspend fun <T> withGrant(name: String, id: String, action: () -> T): T = lock.withLock {
+        val data = JsonParser.parseString(grant(name).readFully().decodeToString()).asJsonObject
+        check(data["id"].asString == id)
+        action()
+    }
+
     private fun remove(name: String) {
         val file = grant(name)
+        val revoked = File(file.baseFile.parentFile, "$name.revoked")
+        if (revoked.exists()) finishRemoval(name, revoked)
         if (!file.baseFile.exists()) return
-        val registered = JsonParser.parseString(file.readFully().decodeToString()).asJsonObject.has("snapshot")
-        file.delete()
-        if (file.baseFile.exists()) throw IOException("revoke_failed")
-        if (registered && module("revoke", name) != "ok") throw IOException("revoke_failed")
+        if (!file.baseFile.renameTo(revoked)) throw IOException("revoke_failed")
+        finishRemoval(name, revoked)
+    }
+
+    private fun finishRemoval(name: String, revoked: File) {
+        val data = JsonParser.parseString(revoked.readText()).asJsonObject
+        if (data.has("snapshot")) {
+            if (module("revoke", name) != "ok") throw IOException("revoke_failed")
+            discardPending(data["id"].asString)
+        }
+        if (!revoked.delete()) throw IOException("revoke_failed")
+    }
+
+    private fun discardPending(id: String) {
+        val directory = File(app.noBackupFilesDir, "export_pending")
+        if (!directory.exists()) return
+        val records = directory.listFiles() ?: throw IOException("pending_list")
+        for (file in records) {
+            if (file.extension != "json") continue
+            val record = AtomicFile(file)
+            val saved = JsonParser.parseString(record.readFully().decodeToString()).asJsonObject
+            if (saved["grant"].asString != id) continue
+            val uri = Uri.parse(saved["uri"].asString)
+            require(uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY &&
+                uri.pathSegments.first() == MediaStore.VOLUME_EXTERNAL_PRIMARY && uri.lastPathSegment?.toLongOrNull() != null)
+            val folder = saved["target"].asString.substringBeforeLast('/') + "/"
+            // 公开后回执可能丢失，删除条件必须由 MediaStore 在同一次操作内检查。
+            app.contentResolver.delete(
+                uri, "is_pending=1 AND owner_package_name=? AND relative_path=?",
+                arrayOf(app.packageName, folder)
+            )
+            record.delete()
+            if (file.exists()) throw IOException("pending_delete")
+        }
     }
 
     internal suspend fun invalidateAndSave(name: String, save: suspend () -> Unit) {
