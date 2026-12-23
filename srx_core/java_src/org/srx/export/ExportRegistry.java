@@ -1,0 +1,175 @@
+package org.srx.export;
+
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.UUID;
+
+public final class ExportRegistry {
+    static final File MODULE = new File("/data/adb/modules/storage.redirect.x");
+    static final File STATE = new File(MODULE, "exports");
+    final String client;
+    final String source;
+    final File draft;
+    final File config;
+    final File local;
+    final File record;
+    private final Object manager;
+    private final Class<?> api;
+
+    ExportRegistry(String client, String source) throws Exception {
+        if (Os.getuid() != 0 || !client.matches("com[.]storage[.]redirect[.]x([.]debug)?")
+                || !source.matches("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+") || source.equals(client)) {
+            throw new SecurityException();
+        }
+        this.client = client;
+        this.source = source;
+        File home = new File("/data/user/0/" + client + "/no_backup");
+        draft = new File(home, "export_rules/" + source + ".json");
+        local = new File(home, "export_grants/" + source + ".json");
+        config = new File(MODULE, "config/apps/" + source + ".json");
+        record = new File(new File(STATE, client), source + ".json");
+        api = Class.forName("android.content.pm.IPackageManager");
+        manager = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
+    }
+
+    static String digest(byte[] data) throws Exception {
+        StringBuilder hex = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(data)) {
+            hex.append(Character.forDigit((b & 255) >> 4, 16)).append(Character.forDigit(b & 15, 16));
+        }
+        return hex.toString();
+    }
+
+    static byte[] read(File file) throws Exception {
+        StructStat st = Os.lstat(file.getPath());
+        if (!OsConstants.S_ISREG(st.st_mode) || st.st_size > 1048576 || st.st_nlink != 1) {
+            throw new IOException("invalid_file");
+        }
+        return Files.readAllBytes(file.toPath());
+    }
+
+    static JSONObject json(byte[] data) throws Exception {
+        return new JSONObject(new String(data, StandardCharsets.UTF_8));
+    }
+
+    @SuppressWarnings("deprecation")
+    PackageInfo info(String name) throws Exception {
+        boolean modern = android.os.Build.VERSION.SDK_INT >= 33;
+        Class<?> flags = modern ? long.class : int.class;
+        Object mask = Integer.valueOf(PackageManager.GET_SIGNING_CERTIFICATES);
+        if (modern) mask = Long.valueOf(PackageManager.GET_SIGNING_CERTIFICATES);
+        PackageInfo p = (PackageInfo) api.getMethod("getPackageInfo", String.class, flags, int.class)
+                .invoke(manager, name, mask, 0);
+        if (p == null || !name.equals(p.packageName) || p.sharedUserId != null || p.firstInstallTime <= 0
+                || !p.applicationInfo.enabled || p.signingInfo.getApkContentsSigners().length != 1) {
+            throw new SecurityException("package");
+        }
+        int uid = p.applicationInfo.uid;
+        String[] names = (String[]) api.getMethod("getPackagesForUid", int.class).invoke(manager, uid);
+        if (uid < 10000 || uid > 19999 || names == null || names.length != 1 || !name.equals(names[0])) {
+            throw new SecurityException("uid");
+        }
+        return p;
+    }
+
+    private String identity(String name) throws Exception {
+        PackageInfo p = info(name);
+        StructStat data = Os.lstat("/data/user/0/" + name);
+        if (!OsConstants.S_ISDIR(data.st_mode) || data.st_uid != p.applicationInfo.uid) {
+            throw new SecurityException("data");
+        }
+        Signature signer = p.signingInfo.getApkContentsSigners()[0];
+        Object installer = api.getMethod("getInstallerPackageName", String.class).invoke(manager, name);
+        return name + "/" + p.applicationInfo.uid + "/" + p.firstInstallTime + "/" + data.st_ino
+                + "/" + digest(signer.toByteArray()) + "/" + installer;
+    }
+
+    String snapshot() throws Exception {
+        if (new File(MODULE, "disable").exists() || new File(MODULE, "remove").exists()) {
+            throw new SecurityException("disabled");
+        }
+        byte[] rules = read(draft);
+        JSONObject doc = json(rules);
+        byte[] routes = read(config);
+        if (!source.equals(doc.getString("package_name"))
+                || !"external_primary".equals(doc.getJSONObject("users").getJSONObject("0").getString("volume"))
+                || !json(routes).getJSONObject("users").getJSONObject("0").getBoolean("enabled")) {
+            throw new SecurityException("isolation");
+        }
+        StructStat st = Os.stat(config.getPath());
+        String binding = "0/external_primary/" + Os.stat("/data/media/0").st_ino
+                + "/" + identity(client) + "/" + identity(source) + "/" + digest(rules)
+                + "/" + digest(routes) + "/" + st.st_ino + "/" + st.st_ctim.tv_sec + "/" + st.st_ctim.tv_nsec;
+        return digest(binding.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void save(File file, byte[] bytes) throws Exception {
+        File directory = file.getParentFile();
+        Files.createDirectories(directory.toPath());
+        Os.chmod(directory.getPath(), 0700);
+        File temp = File.createTempFile("txn", null, directory);
+        try (FileOutputStream stream = new FileOutputStream(temp)) {
+            stream.write(bytes);
+            stream.getFD().sync();
+        }
+        Os.rename(temp.getPath(), file.getPath());
+        FileDescriptor fd = Os.open(directory.getPath(), OsConstants.O_RDONLY, 0);
+        try {
+            Os.fsync(fd);
+        } finally {
+            Os.close(fd);
+        }
+    }
+
+    // 注册只接受 Root 主动提交的本机确认，任务连接不能创建或刷新授权。
+    void register(String id) throws Exception {
+        byte[] grant = read(local);
+        JSONObject data = json(grant);
+        if (!UUID.fromString(id).toString().equals(data.getString("id"))
+                || !snapshot().equals(data.getString("snapshot"))) throw new SecurityException("stale");
+        save(record, grant);
+    }
+
+    boolean valid(String id) throws Exception {
+        if (!record.isFile() || !local.isFile()) return false;
+        byte[] grant = read(record);
+        JSONObject data = json(grant);
+        return id.equals(data.getString("id")) && MessageDigest.isEqual(grant, read(local))
+                && snapshot().equals(data.getString("snapshot"));
+    }
+
+    public static void main(String[] args) throws Exception {
+        Os.umask(0077);
+        ExportRegistry registry = new ExportRegistry(args[1], args[2]);
+        switch (args[0]) {
+            case "snapshot":
+                System.out.println(registry.snapshot());
+                return;
+            case "register":
+                registry.register(args[3]);
+                break;
+            case "check":
+                System.out.println(registry.valid(args[3]));
+                return;
+            case "revoke":
+                Files.deleteIfExists(registry.record.toPath());
+                break;
+            default:
+                throw new IllegalArgumentException();
+        }
+        System.out.println("ok");
+    }
+}

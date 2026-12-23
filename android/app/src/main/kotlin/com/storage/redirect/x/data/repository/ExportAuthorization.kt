@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 internal fun ByteArray.sha256(): String = MessageDigest.getInstance("SHA-256")
     .digest(this).joinToString("") { "%02x".format(it) }
 
-// 授权只存于当前安装的私有目录。每次消费都要重验两端身份和隔离配置。
+// 每次消费都要重验两端身份和隔离配置。
 class ExportAuthorization(context: Context) {
     private val app = context.applicationContext
     private val repository = ExportRuleRepository(app)
@@ -51,10 +51,31 @@ class ExportAuthorization(context: Context) {
         return result.stdout.trim()
     }
 
-    private suspend fun binding(name: String, document: JsonObject, config: RedirectConfig): String {
+    private fun module(action: String, name: String, id: String = ""): String {
+        require(name.matches(Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")))
+        if (id.isNotEmpty()) require(UUID.fromString(id).toString() == id)
+        val command = "CLASSPATH=${Paths.MODULE_DIR}/export.dex app_process /system/bin " +
+            "org.srx.export.ExportRegistry $action ${app.packageName} $name $id"
+        // 应用挂载视图看不到来源的 CE 目录，注册与开机服务必须使用同一视图。
+        val process = ProcessBuilder("su", "-M", "-c", command).redirectErrorStream(true).start()
+        try {
+            process.outputStream.close()
+            val result = process.inputStream.bufferedReader().use { it.readText().trim() }
+            if (process.waitFor() != 0) throw IOException("export_registry")
+            return result
+        } finally {
+            process.destroy()
+        }
+    }
+
+    data class Approval(val binding: String, val snapshot: String)
+
+    private suspend fun binding(name: String, document: JsonObject, config: RedirectConfig): Approval {
         require(Process.myUserHandle() == UserHandle.getUserHandleForUid(0) && config.userId == 0 && name != app.packageName)
         val profile = requireNotNull(config.getAppConfig(name))
         require(profile.isEnabled && document.get("package_name").asString == name)
+        val snapshot = module("snapshot", name)
+        require(snapshot.matches(Regex("[0-9a-f]{64}")))
         val previous = revision(name)
         val current = ConfigRepository().loadPackages(0, listOf(name)).getAppConfig(name)
         require(profile == current && previous == revision(name))
@@ -74,21 +95,24 @@ class ExportAuthorization(context: Context) {
         require(results.size == roots.size && results.none {
             it["reason"].asString in setOf("mapped", "allowed", "readonly", "unsafe_path")
         })
-        return listOf(identity(name), identity(app.packageName), previous, profile.toUserJson(), stored)
+        val hash = listOf(identity(name), identity(app.packageName), previous, profile.toUserJson(), stored)
             .joinToString("\n").toByteArray().sha256()
+        return Approval(hash, snapshot)
     }
 
-    suspend fun prepare(name: String, document: JsonObject, config: RedirectConfig): String =
+    suspend fun prepare(name: String, document: JsonObject, config: RedirectConfig): Approval =
         withContext(Dispatchers.IO) { binding(name, document, config) }
 
-    suspend fun authorize(name: String, document: JsonObject, config: RedirectConfig, expected: String) =
+    suspend fun authorize(name: String, document: JsonObject, config: RedirectConfig, expected: Approval) =
         withContext(Dispatchers.IO) {
             lock.withLock {
                 val file = grant(name)
                 require(binding(name, document, config) == expected)
+                val id = UUID.randomUUID().toString()
                 val data = JsonObject().apply {
-                    addProperty("id", UUID.randomUUID().toString())
-                    addProperty("binding", expected)
+                    addProperty("id", id)
+                    addProperty("snapshot", expected.snapshot)
+                    addProperty("binding", expected.binding)
                 }
                 val stream = file.startWrite()
                 try {
@@ -98,6 +122,7 @@ class ExportAuthorization(context: Context) {
                     file.failWrite(stream)
                     throw error
                 }
+                if (module("register", name, id) != "ok") throw IOException("register_failed")
             }
         }
 
@@ -106,6 +131,8 @@ class ExportAuthorization(context: Context) {
             lock.withLock {
                 val file = grant(name)
                 if (!file.baseFile.exists()) return@withLock false
+                val data = JsonParser.parseString(file.readFully().decodeToString()).asJsonObject
+                if (!data.has("snapshot")) return@withLock false
                 val expected = try {
                     binding(name, document, config)
                 } catch (_: PackageManager.NameNotFoundException) {
@@ -113,26 +140,30 @@ class ExportAuthorization(context: Context) {
                 } catch (_: IllegalArgumentException) {
                     null
                 }
-                if (expected != null && JsonParser.parseString(file.readFully().decodeToString()).asJsonObject["binding"]?.asString == expected) {
-                    return@withLock true
-                }
-                remove(file)
+                if (expected != null && data["binding"]?.asString == expected.binding &&
+                    data["snapshot"]?.asString == expected.snapshot && module("check", name, data["id"].asString) == "true"
+                ) return@withLock true
+                remove(name)
                 false
             }
         }
 
     suspend fun revoke(name: String) = withContext(Dispatchers.IO) {
-        lock.withLock { remove(grant(name)) }
+        lock.withLock { remove(name) }
     }
 
-    private fun remove(file: AtomicFile) {
+    private fun remove(name: String) {
+        val file = grant(name)
+        if (!file.baseFile.exists()) return
+        val registered = JsonParser.parseString(file.readFully().decodeToString()).asJsonObject.has("snapshot")
         file.delete()
         if (file.baseFile.exists()) throw IOException("revoke_failed")
+        if (registered && module("revoke", name) != "ok") throw IOException("revoke_failed")
     }
 
     internal suspend fun invalidateAndSave(name: String, save: suspend () -> Unit) {
         lock.withLock {
-            remove(grant(name))
+            remove(name)
             save()
         }
     }

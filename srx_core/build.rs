@@ -228,9 +228,28 @@ fn compile_dex(java_src_dir: &Path, out_dir: &Path, dex_out: &Path) -> Result<()
         return Err(format!("expected {class_file:?} not produced"));
     }
 
-    let class_files = collect_class_files(&classes_dir)?;
-    let mut d8_cmd = Command::new(&d8);
-    d8_cmd.arg("--lib").arg(&android_jar);
+    let (export, monitor): (Vec<_>, Vec<_>) = collect_class_files(&classes_dir)?
+        .into_iter()
+        .partition(|path| path.starts_with(classes_dir.join("org/srx/export")));
+    write_dex(
+        &d8,
+        &android_jar,
+        export,
+        out_dir,
+        &out_dir.join("export.dex"),
+    )?;
+    write_dex(&d8, &android_jar, monitor, out_dir, dex_out)
+}
+
+fn write_dex(
+    d8: &Path,
+    android_jar: &Path,
+    class_files: Vec<PathBuf>,
+    out_dir: &Path,
+    dex_out: &Path,
+) -> Result<(), String> {
+    let mut d8_cmd = Command::new(d8);
+    d8_cmd.arg("--lib").arg(android_jar);
     d8_cmd.env(
         "JAVA_OPTS",
         "-Xmx512m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC",

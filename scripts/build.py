@@ -357,6 +357,7 @@ def build_rust_module(console: Console, project_root: Path, libs_output_dir: Pat
             fail(f"Rust output not found: {binary}")
         shutil.copy2(binary, abi_output / name)
     shutil.copy2(dex_output, abi_output / "monitor.dex")
+    shutil.copy2(dex_output.with_name("export.dex"), abi_output / "export.dex")
     console.ok(f"Rust build done abi={abi} so={CORE_SO_NAME} bins={','.join(MODULE_BINARIES)}")
 
 
@@ -451,6 +452,7 @@ def package_module(console: Console, project_root: Path, module_assets_root: Pat
             console.ok(f"added {name} abi={abi}")
 
     shutil.copy2(libs_output_dir / abis[0] / "monitor.dex", temp_dir / "monitor.dex")
+    shutil.copy2(libs_output_dir / abis[0] / "export.dex", temp_dir / "export.dex")
 
     normalize_lf_module_text_files(temp_dir)
 
