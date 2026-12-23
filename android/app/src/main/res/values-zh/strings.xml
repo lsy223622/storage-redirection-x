@@ -369,8 +369,8 @@
     <string name="cloud_rules_title">云端规则</string>
     <string name="cloud_rules_global">全局云端规则</string>
     <string name="cloud_rules_use">使用云端规则</string>
-    <string name="cloud_rules_settings_summary">开启重定向时，为所有应用自动匹配规则。</string>
-    <string name="cloud_rules_match_all">自动匹配应用规则</string>
+    <string name="cloud_rules_settings_summary">显示应用建议，路径由你手动选择。</string>
+    <string name="cloud_rules_match_all">显示应用建议</string>
     <string name="cloud_rules_recommended">建议开启重定向</string>
     <string name="cloud_rules_unnecessary">无需开启重定向</string>
     <string name="cloud_rules_not_recommended">不建议开启重定向</string>

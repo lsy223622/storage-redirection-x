@@ -45,6 +45,7 @@ import com.storage.redirect.x.data.model.RedirectConfig
 import com.storage.redirect.x.data.model.RedirectTemplate
 import com.storage.redirect.x.data.model.StoragePathMapping
 import com.storage.redirect.x.data.repository.ConfigRepository
+import com.storage.redirect.x.data.repository.ExportAuthorization
 import com.storage.redirect.x.data.repository.PathBrowserRepository
 import com.storage.redirect.x.data.repository.SharedUidRepository
 import com.storage.redirect.x.data.repository.TemplateApplyMode
@@ -60,7 +61,8 @@ import com.storage.redirect.x.ui.component.SrxTopAppBar
 import com.storage.redirect.x.ui.navigation.LocalPageReady
 import com.storage.redirect.x.ui.navigation.PageStackHost
 import com.storage.redirect.x.ui.navigation.rememberPageStack
-import com.storage.redirect.x.data.model.CloudRuleDefaults
+import com.storage.redirect.x.ui.page.export.ExportPage
+import com.storage.redirect.x.ui.page.export.ExportEntry
 import com.storage.redirect.x.ui.page.cloudrules.CloudRuleCard
 import com.storage.redirect.x.ui.page.cloudrules.rememberCloudRuleState
 import kotlinx.coroutines.Dispatchers
@@ -104,6 +106,7 @@ fun RuleConfigPage(
 ) {
     val context = LocalContext.current
     val configRepo = remember { ConfigRepository() }
+    val exportAuthorization = remember { ExportAuthorization(context) }
     val sharedUidRepo = remember { SharedUidRepository() }
     val pathBrowserRepo = remember { PathBrowserRepository() }
     val templateRepo = remember { TemplateRepository() }
@@ -180,6 +183,13 @@ fun RuleConfigPage(
         pendingSaveJob?.cancel()
         pendingSaveJob = scope.launch {
             saveMutex.withLock {
+                if (userId == 0) {
+                    try {
+                        exportAuthorization.revoke(packageName)
+                    } catch (_: java.io.IOException) {
+                        Toast.makeText(context, R.string.export_failure, Toast.LENGTH_SHORT).show()
+                    }
+                }
                 configRepo.saveAppConfigs(finalConfig, affectedPackages)
             }
         }
@@ -190,9 +200,7 @@ fun RuleConfigPage(
             saveConfig(config.removeApp(packageName))
             return
         }
-        cloudRuleState.enable(packageName) { rule ->
-            saveConfig(CloudRuleDefaults.enable(config, packageName, rule))
-        }
+        saveConfig(config.addApp(packageName))
     }
 
     fun clearTemplateSelection() {
@@ -273,7 +281,14 @@ fun RuleConfigPage(
     PageStackHost(
         stack = browseStack,
         page = { target, onBrowserBack ->
-            PathBrowserPage(
+            if (target == BrowseTarget.Exports || target == BrowseTarget.Advice) {
+                ExportPage(
+                    packageName, decodedAppName, config, cloudRuleState,
+                    showAdvice = target == BrowseTarget.Advice,
+                    onBack = onBrowserBack,
+                    onApply = ::saveConfig,
+                )
+            } else PathBrowserPage(
                 browserRepository = pathBrowserRepo,
                 userId = userId,
                 packageName = if (target == BrowseTarget.MappingCurrentPath) packageName else null,
@@ -398,7 +413,6 @@ fun RuleConfigPage(
                                         placeholderColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f),
                                     )
                                 },
-                                enabled = !cloudRuleState.isEnabling,
                                 onCheckedChange = ::setRedirectEnabled,
                             )
                         }
@@ -415,9 +429,18 @@ fun RuleConfigPage(
                     item {
                         CloudRuleCard(
                             state = cloudRuleState,
+                            onChoose = if (isRedirected && userId == 0 && sharedPackages.isEmpty()) {
+                                { browseStack.push(BrowseTarget.Advice) }
+                            } else null,
                             packageName = packageName,
                             modifier = Modifier.padding(top = PAGE_ITEM_GAP),
                         )
+                    }
+
+                    if (isRedirected && userId == 0 && sharedPackages.isEmpty()) {
+                        item {
+                            ExportEntry { browseStack.push(BrowseTarget.Exports) }
+                        }
                     }
 
                     // 允许访问路径：添加入口固定在卡片底部
@@ -805,6 +828,8 @@ private enum class BrowseTarget {
     Path,
     MappingTargetPath,
     MappingCurrentPath,
+    Exports,
+    Advice,
 }
 
 // 弹窗按钮行

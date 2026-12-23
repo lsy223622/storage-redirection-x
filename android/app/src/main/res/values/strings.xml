@@ -380,8 +380,8 @@
     <string name="cloud_rules_title">Cloud rules</string>
     <string name="cloud_rules_global">Global cloud rules</string>
     <string name="cloud_rules_use">Use cloud rules</string>
-    <string name="cloud_rules_settings_summary">Automatically match rules for all apps when enabling redirection.</string>
-    <string name="cloud_rules_match_all">Automatically match app rules</string>
+    <string name="cloud_rules_settings_summary">Show recommendations. Choose which paths to apply.</string>
+    <string name="cloud_rules_match_all">Show app recommendations</string>
     <string name="cloud_rules_recommended">Redirection recommended</string>
     <string name="cloud_rules_unnecessary">Redirection is unnecessary</string>
     <string name="cloud_rules_not_recommended">Redirection not recommended</string>

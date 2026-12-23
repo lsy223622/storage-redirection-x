@@ -27,6 +27,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun CloudRuleCard(
     state: CloudRuleState,
+    onChoose: (() -> Unit)?,
     packageName: String,
     modifier: Modifier = Modifier,
 ) {
@@ -79,6 +80,11 @@ fun CloudRuleCard(
                         colors = ButtonDefaults.textButtonColorsPrimary(),
                         modifier = Modifier.testTag("cloud_rules_enable"),
                     )
+                }
+            } else if (onChoose != null && hasAdvice && (rule.pathMappings.isNotEmpty() ||
+                    rule.allowedRealPaths.isNotEmpty() || "filtered_export" in rule.warnings)) {
+                {
+                    TextButton(text = stringResource(R.string.export_cloud), onClick = onChoose)
                 }
             } else null,
         )

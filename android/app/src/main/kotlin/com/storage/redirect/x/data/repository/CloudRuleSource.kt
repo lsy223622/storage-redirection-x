@@ -15,8 +15,13 @@ class CloudRuleSizeException : IOException("Cloud rules exceed size limit")
 
 // 固定的公开规则源，无需凭据，也不发送已安装应用或用户配置。
 class CloudRuleSource {
-    fun download(): ByteArray {
-        val url = "https://raw.githubusercontent.com/Kindness-Net/storage-redirection-x-rules/master/catalog-v1.json"
+    fun download(): ByteArray = fetch("master/catalog-v1.json")
+
+    fun downloadSuggestions(): ByteArray =
+        fetch("9e42a0a78567969999c999ab89ff77380cfdcb2a/migration/report.json")
+
+    private fun fetch(path: String): ByteArray {
+        val url = "https://raw.githubusercontent.com/Kindness-Net/storage-redirection-x-rules/$path"
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
