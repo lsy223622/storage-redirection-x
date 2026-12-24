@@ -179,6 +179,7 @@ where
 
     if redirect_result.is_redirect() {
         record_redirect_hit(hub, op_name, &path_text, &redirect_result.new_path);
+        super::super::query::track_insert_mkdir(hub, &path_text, &redirect_result.new_path);
         runtime::ensure_redirect_parent_dirs(&redirect_result.new_path, mode);
         if let Ok(c_path) = CString::new(redirect_result.new_path.as_str()) {
             call_original(c_path.as_ptr())

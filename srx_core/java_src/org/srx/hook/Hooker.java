@@ -348,6 +348,7 @@ public class Hooker {
       throws Throwable;
   static native String filterPath(String path, int callerUid,
                                   boolean preserveMissingTarget);
+  static native void setInsertParent(String path, int callerUid);
   // 按调用方返回实际落盘路径；callerUid 为 -1 时按映射路径反推应用，未命中返回 null
   static native String resolveRedirectPath(String path, int callerUid);
   // 路径为调用方只读规则内真实存在的文件且未被映射改走时返回 true

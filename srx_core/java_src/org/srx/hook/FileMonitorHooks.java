@@ -322,30 +322,33 @@ public final class FileMonitorHooks extends Hooker {
   }
 
   // 映射路径的索引行改指实际落盘路径，否则关闭后的扫描找不到文件而删除该行
-  private static void redirectDataPath(Uri uri, ContentValues values, int uid) {
+  private static String redirectDataPath(Uri uri, ContentValues values, int uid) {
     if (values == null)
-      return;
+      return null;
     String path = values.getAsString("_data");
     if (path != null) {
       String target = Hooker.resolveRedirectPath(path, uid);
       if (target != null)
         values.put("_data", target);
-      return;
+      return null;
     }
 
     // 仅提供相对路径时，必须在 MediaProvider 建目录并生成 pending 行之前完成映射。
     String relative = values.getAsString("relative_path");
     if (relative == null || relative.isEmpty() || relative.startsWith("/") || uri == null)
-      return;
+      return null;
     String volume = uri.getPathSegments().isEmpty() ? null : uri.getPathSegments().get(0);
     if (!"external".equals(volume) && !"external_primary".equals(volume))
-      return;
+      return null;
     String root = "/storage/emulated/" + (uid / 100000) + "/";
     String target = Hooker.resolveRedirectPath(root + relative, uid);
-    if (target == null || !target.startsWith(root))
-      return;
+    if (target == null)
+      return root + relative;
+    if (!target.startsWith(root))
+      return null;
     String mapped = target.substring(root.length());
     values.put("relative_path", mapped.endsWith("/") ? mapped : mapped + "/");
+    return null;
   }
 
   // isReadOnlyPath 只对真实存在的只读文件返回 true，应用经代写落在沙盒的文件不受限制
@@ -419,8 +422,8 @@ public final class FileMonitorHooks extends Hooker {
   private Object providerOperation(Object[] args) throws Throwable {
     int uid = Binder.getCallingUid();
     boolean isForeignMedia = kind.startsWith("media_") && uid != android.os.Process.myUid();
-    if (isForeignMedia)
-      redirectDataPath((Uri) args[1], (ContentValues) args[2], uid);
+    String parent = isForeignMedia
+        ? redirectDataPath((Uri) args[1], (ContentValues) args[2], uid) : null;
     if (uid == android.os.Process.myUid() || INSIDE_PROVIDER.get())
       return callBackup(args);
     // 插入只读目录无需拦截：代写的文件与父目录由原生 Hook 落到调用方沙盒
@@ -428,7 +431,8 @@ public final class FileMonitorHooks extends Hooker {
       return 0;
     boolean observe = isEnabled;
     boolean publish = isForeignMedia && MediaPublication.active(uid);
-    if (!observe && !publish)
+    boolean scopeParent = parent != null && kind.equals("media_insert");
+    if (!observe && !publish && !scopeParent)
       return callBackup(args);
     INSIDE_PROVIDER.set(true);
     try {
@@ -438,7 +442,17 @@ public final class FileMonitorHooks extends Hooker {
       if (observe && kind.endsWith("update"))
         before = paths(uri, args, 3);
       MediaPublication change = publish ? MediaPublication.begin(provider, uid, kind, uri, values) : null;
-      Object result = callBackup(args);
+      Object result;
+      if (scopeParent) {
+        Hooker.setInsertParent(parent, uid);
+        try {
+          result = callBackup(args);
+        } finally {
+          Hooker.setInsertParent(null, uid);
+        }
+      } else {
+        result = callBackup(args);
+      }
       if (change != null)
         change.finish(result);
       if (!observe)

@@ -20,6 +20,7 @@ pub(crate) use jni_query::{
     is_caller_controlled, is_readonly_path_for_caller, resolve_redirect_target_for_caller,
     rewrite_cursor_storage_path_for_caller,
 };
+pub(crate) use ops::query::set_insert_parent;
 pub use stats::InterceptHub;
 
 pub fn install_fuse_fixer_hook() {

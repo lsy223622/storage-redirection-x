@@ -2,7 +2,67 @@ use super::super::runtime;
 use super::super::stats::InterceptHub;
 use crate::redirect::policy;
 use libc::{c_char, c_int, c_uint, c_void};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+struct InsertParent {
+    uid: i32,
+    path: String,
+    target: Option<CString>,
+}
+
+thread_local! {
+    static INSERT_PARENT: RefCell<Option<InsertParent>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn set_insert_parent(parent: Option<String>, uid: i32) {
+    INSERT_PARENT.set(parent.map(|mut path| {
+        if path.ends_with('/') {
+            path.pop();
+        }
+        InsertParent {
+            uid,
+            path,
+            target: None,
+        }
+    }));
+}
+
+// 只跟踪本次插入实际尝试创建的同一调用方沙盒目录，公共映射与索引路径保持原样。
+pub(super) fn track_insert_mkdir(hub: &InterceptHub, path: &str, target: &str) {
+    INSERT_PARENT.with_borrow_mut(|slot| {
+        let Some(parent) = slot else { return };
+        if parent.path != path || parent.uid != hub.get_current_caller_uid() {
+            return;
+        }
+        let root = format!(
+            "/storage/emulated/{}/",
+            parent.uid / crate::platform::ANDROID_USER_ID_OFFSET
+        );
+        let Some(relative) = path.strip_prefix(&root) else {
+            return;
+        };
+        let package = hub.get_current_caller_package();
+        if !package.is_empty()
+            && target == format!("{root}Android/data/{package}/sdcard/{relative}")
+        {
+            parent.target = CString::new(format!("{target}/")).ok();
+        }
+    });
+}
+
+// 仅让 mkdirs 后的存在性检查访问实际目录，尾部斜杠使普通文件不能通过检查。
+unsafe fn insert_directory(path: *const c_char, mode: c_int) -> Option<CString> {
+    if mode != libc::F_OK || path.is_null() {
+        return None;
+    }
+    INSERT_PARENT.with_borrow(|slot| {
+        let parent = slot.as_ref()?;
+        let target = parent.target.as_ref()?;
+        (CStr::from_ptr(path).to_bytes() == parent.path.as_bytes()).then(|| target.clone())
+    })
+}
 
 static SYSTEM_WRITER_QUERY_BYPASS_COUNT: AtomicU64 = AtomicU64::new(0);
 const SYSTEM_WRITER_QUERY_BYPASS_LOG_STEP: u64 = 4096;
@@ -184,6 +244,8 @@ pub unsafe extern "C" fn hooked_access(pathname: *const c_char, mode: c_int) -> 
         |hub| {
             hub.increment_access_calls();
             if should_bypass_system_writer_query(hub, "access") {
+                let directory = insert_directory(pathname, mode);
+                let pathname = directory.as_ref().map_or(pathname, |dir| dir.as_ptr());
                 return runtime::call_prev(
                     self_ptr,
                     || libc::access(pathname, mode),
@@ -231,6 +293,8 @@ pub unsafe extern "C" fn hooked_faccessat(
         |hub| {
             hub.increment_access_calls();
             if should_bypass_system_writer_query(hub, "faccessat") {
+                let directory = insert_directory(pathname, mode);
+                let pathname = directory.as_ref().map_or(pathname, |dir| dir.as_ptr());
                 return runtime::call_prev(
                     self_ptr,
                     || libc::faccessat(dirfd, pathname, mode, flags),
