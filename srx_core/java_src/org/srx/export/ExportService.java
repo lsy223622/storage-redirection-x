@@ -46,32 +46,29 @@ public final class ExportService {
 
     private static LocalSocket notifyClient(String client) throws Exception {
         String token = UUID.randomUUID().toString();
-        Process am = new ProcessBuilder("/system/bin/am", "broadcast", "--user", "0",
+        // 直接跟踪实际广播命令，避免超时后遗留 shell 子进程和输出读取线程。
+        Process command = new ProcessBuilder("/system/bin/cmd", "activity", "broadcast", "--user", "0",
                 "--exclude-stopped-packages", "-n", client + "/com.storage.redirect.x.data.service.ExportNotice",
-                "--es", "token", token).redirectErrorStream(true).start();
-        am.getOutputStream().close();
-        // am 的 Binder 事务不能继承模块私有日志文件。
-        new Thread(() -> {
-            try (java.io.InputStream stream = am.getInputStream()) {
-                byte[] buffer = new byte[1024];
-                while (stream.read(buffer) != -1) { }
-            } catch (IOException e) {
-                Log.w(TAG, "notice", e);
-            }
-        }).start();
-        long end = SystemClock.elapsedRealtime() + 30000;
-        do {
-            LocalSocket socket = new LocalSocket();
-            try {
-                socket.connect(new LocalSocketAddress("srx.export." + token));
-                socket.setSoTimeout(120000);
-                return socket;
-            } catch (IOException e) {
-                socket.close();
-                SystemClock.sleep(200);
-            }
-        } while (SystemClock.elapsedRealtime() < end);
-        throw new IOException("notice_timeout");
+                "--es", "token", token).redirectErrorStream(true).redirectOutput(new File("/dev/null")).start();
+        try {
+            command.getOutputStream().close();
+            long end = SystemClock.elapsedRealtime() + 30000;
+            do {
+                if (!command.isAlive() && command.exitValue() != 0) throw new IOException("notice_failed");
+                LocalSocket socket = new LocalSocket();
+                try {
+                    socket.connect(new LocalSocketAddress("srx.export." + token));
+                    socket.setSoTimeout(120000);
+                    return socket;
+                } catch (IOException e) {
+                    socket.close();
+                    SystemClock.sleep(200);
+                }
+            } while (SystemClock.elapsedRealtime() < end);
+            throw new IOException("notice_timeout");
+        } finally {
+            if (command.isAlive()) command.destroyForcibly();
+        }
     }
 
     private static int peer(ExportFiles files) throws Exception {

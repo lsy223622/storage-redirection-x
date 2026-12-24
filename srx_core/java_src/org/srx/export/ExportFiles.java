@@ -19,11 +19,15 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.Timer;
+import java.util.TimerTask;
 
 import static android.system.OsConstants.*;
 import static org.srx.export.ExportRegistry.*;
 
 final class ExportFiles {
+    private static final int MAX_RESPONSE = 8 * 1024 * 1024;
+    private static final Timer TIMEOUTS = new Timer("srx-export-timeout", true);
     final ExportRegistry registry;
     final String id;
     private final int uid;
@@ -78,6 +82,13 @@ final class ExportFiles {
         byte[] input = new JSONObject().put(operation, request).toString().getBytes(StandardCharsets.UTF_8);
         File tool = new File(MODULE, "bin/" + Build.SUPPORTED_ABIS[0] + "/srx_export");
         Process process = new ProcessBuilder(tool.getPath()).redirectErrorStream(true).start();
+        // 管道读写也可能阻塞，仅限制 waitFor 无法解除这些等待。
+        TimerTask timeout = new TimerTask() {
+            @Override public void run() {
+                process.destroyForcibly();
+            }
+        };
+        TIMEOUTS.schedule(timeout, 30000);
         try {
             try (OutputStream out = process.getOutputStream()) {
                 out.write(input);
@@ -86,12 +97,17 @@ final class ExportFiles {
             try (InputStream stream = process.getInputStream()) {
                 byte[] buf = new byte[16384];
                 int n;
-                while ((n = stream.read(buf)) != -1) result.write(buf, 0, n);
+                while ((n = stream.read(buf)) != -1) {
+                    if (result.size() + n > MAX_RESPONSE) throw new IOException("response_limit");
+                    result.write(buf, 0, n);
+                }
             }
             if (process.waitFor() != 0) throw new IOException(operation);
             return json(result.toByteArray());
         } finally {
-            process.destroy();
+            timeout.cancel();
+            TIMEOUTS.purge();
+            if (process.isAlive()) process.destroyForcibly();
         }
     }
 
