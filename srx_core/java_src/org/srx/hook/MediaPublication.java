@@ -22,6 +22,13 @@ final class MediaPublication {
   private static final Map<String, Watch> watches = new LinkedHashMap<>();
   private static final int LIMIT = 64;
 
+  private static <K, V> void remember(Map<K, V> entries, K key, V value) {
+    // 同一项重新发布时刷新顺序，只有新增项超出容量才淘汰最早的凭据。
+    entries.remove(key);
+    entries.put(key, value);
+    if (entries.size() > LIMIT) entries.remove(entries.keySet().iterator().next());
+  }
+
   private static final class Watch {
     final String source, grant;
     final int uid;
@@ -198,9 +205,7 @@ final class MediaPublication {
         // insert 时物理文件尚未创建，成功写打开后才绑定实际节点。
         Pending p = new Pending(null, null);
         synchronized (MediaPublication.class) {
-          if (watch.pending.size() >= LIMIT)
-            watch.pending.remove(watch.pending.keySet().iterator().next());
-          watch.pending.put(item, p);
+          remember(watch.pending, item, p);
         }
       } else if (pending != null && Integer.valueOf(1).equals(result)) {
         StructStat s = Os.lstat(watch.root() + pending.path);
@@ -208,9 +213,7 @@ final class MediaPublication {
         String version = s.st_dev + ":" + s.st_ino + ":" + s.st_size + ":" + s.st_mtim.tv_sec
             + ":" + s.st_mtim.tv_nsec + ":" + s.st_ctim.tv_sec + ":" + s.st_ctim.tv_nsec;
         synchronized (MediaPublication.class) {
-          if (watch.published.size() >= LIMIT)
-            watch.published.remove(watch.published.keySet().iterator().next());
-          watch.published.put(pending.path, version);
+          remember(watch.published, pending.path, version);
         }
       }
     } catch (RuntimeException | ErrnoException error) {
