@@ -136,7 +136,16 @@ class ExportAuthorization(context: Context) {
                     file.failWrite(stream)
                     throw error
                 }
-                if (module("register", name, id) != "ok") throw IOException("register_failed")
+                try {
+                    when (module("register", name, id)) {
+                        "ok" -> Unit
+                        "baseline_timeout" -> throw java.util.concurrent.TimeoutException()
+                        else -> throw IOException("register_failed")
+                    }
+                } catch (error: Exception) {
+                    remove(name)
+                    throw error
+                }
             }
         }
 

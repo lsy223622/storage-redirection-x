@@ -38,7 +38,12 @@ final class ExportFiles {
     private static final Timer TIMEOUTS = new Timer("srx-export-timeout", true);
     // 串行交付只需一个读取线程，另一个保留给上次超时的系统调用尚未返回的情况。
     private static final ThreadPoolExecutor READERS = new ThreadPoolExecutor(
-            0, 2, 30, TimeUnit.SECONDS, new SynchronousQueue<>());
+            0, 2, 30, TimeUnit.SECONDS, new SynchronousQueue<>(), task -> {
+                // 注册命令返回后，空闲读取线程不应阻止进程退出。
+                Thread thread = new Thread(task, "srx-export-reader");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static final Set<String> READING = ConcurrentHashMap.newKeySet();
     final ExportRegistry registry;
     final String id;
@@ -149,6 +154,24 @@ final class ExportFiles {
     }
 
     void baseline(boolean includeChanges) throws Exception {
+        // 只让确认线程落盘，超时后即使阻塞读取返回也不能创建基线。
+        FutureTask<JSONObject> task = new FutureTask<>(() -> buildBaseline(includeChanges));
+        Thread worker = new Thread(task, "srx-export-baseline");
+        worker.setDaemon(true);
+        worker.start();
+        try {
+            persist(task.get(30, TimeUnit.SECONDS));
+        } finally {
+            task.cancel(true);
+        }
+    }
+
+    static String scope(JSONObject file) throws Exception {
+        String pair = new JSONArray().put(file.getString("path")).put(file.getString("rule")).toString();
+        return ExportRegistry.digest(pair.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private JSONObject buildBaseline(boolean includeChanges) throws Exception {
         String ctime = registry.changeTime();
         long enabled = System.currentTimeMillis();
         JSONArray files = scan(null);
@@ -162,16 +185,17 @@ final class ExportFiles {
         }
         Set<Long> busy = writers(history);
         for (JSONObject file : history) {
+            if (Thread.interrupted()) throw new InterruptedException();
             if (busy.contains(file.getLong("inode"))) continue;
             String hash = ExportQueue.digest(this, file);
             if (hash == null) continue;
             previous.getJSONObject(file.getString("inode")).put("digest", hash)
-                    .put("path", file.getString("path")).put("rule", file.getString("rule"));
+                    .put("scope", scope(file));
         }
         for (Long inode : writers(history)) previous.getJSONObject(inode.toString()).remove("digest");
-        persist(new JSONObject().put("id", id).put("baseline", previous)
+        return new JSONObject().put("id", id).put("baseline", previous)
                 .put("boot", registry.boot).put("ctime", ctime)
-                .put("enabled", enabled).put("issued", new JSONObject()));
+                .put("enabled", enabled).put("issued", new JSONObject());
     }
 
     void persist(JSONObject ledger) throws Exception {

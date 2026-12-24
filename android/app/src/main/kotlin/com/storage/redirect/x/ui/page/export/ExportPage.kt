@@ -90,6 +90,8 @@ internal fun ExportPage(
                 task()
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: java.util.concurrent.TimeoutException) {
+                failure = R.string.export_baseline_timeout
             } catch (_: Exception) {
                 failure = error
             } finally {

@@ -48,6 +48,7 @@
     <string name="export_risk">Only new files will be copied. Existing files stay isolated. Allow matching files to be copied to shared storage. Other apps may read them and copies can survive uninstall.</string>
     <string name="export_stage">For media filters, select photos, video or audio.</string>
     <string name="export_conflict">Check app identity, isolation and path conflicts</string>
+    <string name="export_baseline_timeout">Checking existing files timed out. Access was not granted. Narrow the source or turn off changes to existing files and try again.</string>
     <string name="export_reset">Saving changes revokes current consent</string>
     <string name="export_remove">Delete this rule?</string>
     <string name="export_up">Move up</string>

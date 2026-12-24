@@ -48,6 +48,7 @@
     <string name="export_risk">确认后仅复制新增文件，已有文件保持隔离。允许将以下规则命中的文件复制到公共存储。副本可能被其他应用读取，卸载后仍会保留。</string>
     <string name="export_stage">媒体类型可选图片、视频或音频。</string>
     <string name="export_conflict">请检查应用身份、隔离状态和路径冲突</string>
+    <string name="export_baseline_timeout">核对已有文件超时，未授权。请缩小来源范围或关闭已有文件变更导出后重试。</string>
     <string name="export_reset">保存改动会撤销当前授权</string>
     <string name="export_remove">删除此规则？</string>
     <string name="export_up">上移</string>

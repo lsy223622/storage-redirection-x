@@ -77,8 +77,10 @@ final class ExportQueue {
         if (entry == null) return false;
         if (!entry.isNull("generation") && !file.isNull("generation")
                 && entry.getLong("generation") != file.getLong("generation")) return true;
-        if (!entry.has("digest") || !file.getBoolean("newVersion")
-                || !file.getString("path").equals(entry.getString("path"))
+        if (!entry.has("digest") || !file.getBoolean("newVersion")) return false;
+        if (entry.has("scope")) {
+            if (!ExportFiles.scope(file).equals(entry.getString("scope"))) return false;
+        } else if (!file.getString("path").equals(entry.getString("path"))
                 || !file.getString("rule").equals(entry.getString("rule"))) return false;
         if (file.getString("version").equals(entry.optString("unchanged"))) return false;
         file.put("initialDigest", entry.getString("digest"));

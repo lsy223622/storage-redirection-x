@@ -162,7 +162,9 @@ public final class ExportRegistry {
         ExportFiles files = new ExportFiles(this, id);
         files.baseline(data.optBoolean("includeChanges"));
         files.publications();
-        if (!snapshot().equals(data.getString("snapshot"))) throw new SecurityException("changed");
+        if (!snapshot().equals(data.getString("snapshot")) || !MessageDigest.isEqual(grant, read(local))) {
+            throw new SecurityException("changed");
+        }
         ExportStatus.clear(record);
         save(record, grant);
     }
@@ -189,7 +191,12 @@ public final class ExportRegistry {
                 System.out.println(registry.snapshot());
                 return;
             case "register":
-                registry.register(args[3]);
+                try {
+                    registry.register(args[3]);
+                } catch (java.util.concurrent.TimeoutException timeout) {
+                    System.out.println("baseline_timeout");
+                    return;
+                }
                 break;
             case "status":
             case "retry":
