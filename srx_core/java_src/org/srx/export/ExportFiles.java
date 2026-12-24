@@ -68,7 +68,7 @@ final class ExportFiles {
                         ? new JSONArray() : config.getJSONArray("allowed_real_paths"));
         JSONObject request = new JSONObject().put("document", doc).put("uid", uid)
                 .put("isolation", isolation).put("baseline", baseline);
-        return execute("delivery_inventory", request).getJSONArray("files");
+        return execute("mounted_inventory", request).getJSONArray("files");
     }
 
     Set<Long> writers(List<JSONObject> files) throws Exception {
@@ -78,7 +78,7 @@ final class ExportFiles {
         for (JSONObject file : files) {
             String version = file.getString("version");
             long device = Long.parseLong(version.substring(0, version.indexOf(':')));
-            identities.put(new JSONArray().put(device).put(file.getLong("inode")));
+            identities.put(new JSONArray().put(device).put(file.getLong("inode")).put(file.getString("path")));
         }
         JSONObject request = new JSONObject().put("uid", uid).put("files", identities);
         JSONArray result = execute("writers", request).getJSONArray("busy");

@@ -5,6 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 fn child(dir: &File, name: &str) -> io::Result<File> {
     OpenOptions::new()
@@ -90,6 +91,9 @@ pub fn inventory(
     }
     let rules = doc.compile()?;
     let routes = Routes::new(config)?;
+    if baseline {
+        check_mounts(&doc, &routes, uid).map_err(|e| e.to_string())?;
+    }
     let mut seen = std::collections::HashSet::new();
     let mut candidates = Vec::new();
     for rule in doc
@@ -154,9 +158,7 @@ pub fn inventory(
     Ok(json!({"files":candidates}))
 }
 
-// 只检查来源 UID 的进程；改名后的旧句柄仍按打开的文件身份匹配。
-pub fn writers(uid: u32, files: std::collections::HashSet<[u64; 2]>) -> io::Result<Vec<u64>> {
-    let mut busy = Vec::new();
+fn for_process(uid: u32, mut visit: impl FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
     for entry in std::fs::read_dir("/proc")? {
         let entry = entry?;
         if !entry
@@ -171,28 +173,7 @@ pub fn writers(uid: u32, files: std::collections::HashSet<[u64; 2]>) -> io::Resu
             if entry.metadata()?.uid() != uid {
                 return Ok(());
             }
-            let root = entry.path();
-            for fd in std::fs::read_dir(root.join("fd"))? {
-                let fd = fd?;
-                let meta = match std::fs::metadata(fd.path()) {
-                    Ok(meta) => meta,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(e),
-                };
-                if !files.contains(&[meta.dev(), meta.ino()]) {
-                    continue;
-                }
-                let info = std::fs::read_to_string(root.join("fdinfo").join(fd.file_name()))?;
-                let flags = info
-                    .lines()
-                    .find_map(|line| line.strip_prefix("flags:"))
-                    .and_then(|s| i32::from_str_radix(s.trim(), 8).ok())
-                    .ok_or_else(|| io::Error::other("fd_flags"))?;
-                if flags & libc::O_ACCMODE != libc::O_RDONLY {
-                    busy.push(meta.ino());
-                }
-            }
-            Ok(())
+            visit(&entry.path())
         };
         match check() {
             Ok(()) => {}
@@ -200,5 +181,88 @@ pub fn writers(uid: u32, files: std::collections::HashSet<[u64; 2]>) -> io::Resu
             Err(e) => return Err(e),
         }
     }
+    Ok(())
+}
+
+// 同一 UID 的旧进程可能仍保留上次配置的放行或映射挂载。
+fn check_mounts(doc: &Document, routes: &Routes, uid: u32) -> io::Result<()> {
+    let expected = format!("/data/media/0/Android/data/{}/sdcard", doc.package_name);
+    for_process(uid, |process| {
+        let actual = std::fs::metadata(process.join("root/storage/emulated/0"))?;
+        let isolated = std::fs::metadata(&expected)?;
+        if (actual.dev(), actual.ino()) != (isolated.dev(), isolated.ino()) {
+            return Err(io::Error::other("isolation_mount"));
+        }
+        let mounts = std::fs::read_to_string(process.join("mountinfo"))?;
+        for line in mounts.lines() {
+            let mount = line
+                .split_ascii_whitespace()
+                .nth(4)
+                .ok_or_else(|| io::Error::other("mountinfo"))?;
+            let Some(relative) = mount.strip_prefix("/storage/emulated/0/") else {
+                continue;
+            };
+            let relative = relative
+                .replace("\\040", " ")
+                .replace("\\011", "\t")
+                .replace("\\012", "\n")
+                .replace("\\134", "\\");
+            if routes.conflict(&relative).is_some() {
+                continue;
+            }
+            if doc.users.primary.export_rules.iter().any(|rule| {
+                rule.enabled
+                    && (Path::new(&rule.source).starts_with(&relative)
+                        || (rule.recursive && Path::new(&relative).starts_with(&rule.source)))
+            }) {
+                return Err(io::Error::other("source_mount"));
+            }
+        }
+        Ok(())
+    })
+}
+
+// 扫描后和发布许可前按进程视图复核同一文件，不跟随来源目录的符号链接。
+pub fn writers(uid: u32, files: Vec<(u64, u64, String)>) -> io::Result<Vec<u64>> {
+    let mut busy = Vec::new();
+    let identities: std::collections::HashSet<_> =
+        files.iter().map(|(dev, ino, _)| [*dev, *ino]).collect();
+    for_process(uid, |root| {
+        let view = File::open(root.join("root/storage/emulated/0"))?;
+        for (dev, ino, path) in &files {
+            if !valid_path(path) {
+                return Err(io::Error::other("source_path"));
+            }
+            let mut file = view.try_clone()?;
+            for part in path.split('/') {
+                file = child(&file, part)?;
+            }
+            let current = file.metadata()?;
+            if (current.dev(), current.ino()) != (*dev, *ino) {
+                return Err(io::Error::other("source_view"));
+            }
+        }
+        for fd in std::fs::read_dir(root.join("fd"))? {
+            let fd = fd?;
+            let meta = match std::fs::metadata(fd.path()) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            if !identities.contains(&[meta.dev(), meta.ino()]) {
+                continue;
+            }
+            let info = std::fs::read_to_string(root.join("fdinfo").join(fd.file_name()))?;
+            let flags = info
+                .lines()
+                .find_map(|line| line.strip_prefix("flags:"))
+                .and_then(|s| i32::from_str_radix(s.trim(), 8).ok())
+                .ok_or_else(|| io::Error::other("fd_flags"))?;
+            if flags & libc::O_ACCMODE != libc::O_RDONLY {
+                busy.push(meta.ino());
+            }
+        }
+        Ok(())
+    })?;
     Ok(busy)
 }

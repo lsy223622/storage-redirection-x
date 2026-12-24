@@ -31,9 +31,9 @@ enum Request {
     },
     Writers {
         uid: u32,
-        files: std::collections::HashSet<[u64; 2]>,
+        files: Vec<(u64, u64, String)>,
     },
-    DeliveryInventory {
+    MountedInventory {
         document: Document,
         isolation: Isolation,
         uid: u32,
@@ -80,7 +80,7 @@ fn process(request: Request) -> Result<Value, String> {
             let busy = inventory::writers(uid, files).map_err(|e| e.to_string())?;
             Ok(json!({"busy":busy}))
         }
-        Request::DeliveryInventory {
+        Request::MountedInventory {
             document,
             isolation,
             uid,
