@@ -1,7 +1,10 @@
 package com.storage.redirect.x.data.repository
 
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Bundle
 import android.os.Process
 import android.os.UserHandle
 import android.net.Uri
@@ -199,15 +202,35 @@ class ExportAuthorization(context: Context) {
             val record = AtomicFile(file)
             val saved = JsonParser.parseString(record.readFully().decodeToString()).asJsonObject
             if (saved["grant"].asString != id) continue
-            val uri = Uri.parse(saved["uri"].asString)
-            require(uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY &&
-                uri.pathSegments.first() == MediaStore.VOLUME_EXTERNAL_PRIMARY && uri.lastPathSegment?.toLongOrNull() != null)
             val folder = saved["target"].asString.substringBeforeLast('/') + "/"
-            // 公开后回执可能丢失，删除条件必须由 MediaStore 在同一次操作内检查。
-            app.contentResolver.delete(
-                uri, "is_pending=1 AND owner_package_name=? AND relative_path=?",
-                arrayOf(app.packageName, folder)
-            )
+            val selection = "is_pending=1 AND owner_package_name=? AND relative_path=?"
+            if (saved.has("uri")) {
+                val uri = Uri.parse(saved["uri"].asString)
+                require(uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY &&
+                    uri.pathSegments.first() == MediaStore.VOLUME_EXTERNAL_PRIMARY && uri.lastPathSegment?.toLongOrNull() != null)
+                app.contentResolver.delete(uri, selection, arrayOf(app.packageName, folder))
+            } else {
+                val temporary = saved["temporary"].asString
+                val prefix = "srx-${UUID.fromString(file.nameWithoutExtension)}"
+                require(temporary == prefix || temporary.startsWith("$prefix."))
+                // 只回收插入窗口中的临时名称，不能按最终文件名猜测归属。
+                val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val filter = "$selection AND _display_name=?"
+                val args = arrayOf(app.packageName, folder, temporary)
+                val query = Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, filter)
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+                }
+                val resolver = app.contentResolver
+                requireNotNull(resolver.query(collection, arrayOf("_id"), query, null)).use { rows ->
+                    if (rows.moveToFirst()) {
+                        check(rows.count == 1)
+                        val item = ContentUris.withAppendedId(collection, rows.getLong(0))
+                        check(resolver.delete(item, filter, args) == 1)
+                    }
+                }
+            }
             record.delete()
             if (file.exists()) throw IOException("pending_delete")
         }

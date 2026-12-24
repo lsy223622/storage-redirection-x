@@ -190,33 +190,44 @@ class ExportJob : JobService() {
         }
     }
 
+    private fun savePending(record: AtomicFile, saved: JSONObject) {
+        val stream = record.startWrite()
+        try {
+            stream.write(saved.toString().toByteArray())
+            record.finishWrite(stream)
+        } catch (e: IOException) {
+            record.failWrite(stream)
+            throw e
+        }
+        check(record.readFully().decodeToString() == saved.toString())
+    }
+
     private fun pending(record: AtomicFile, grant: String, target: String, folder: String, mime: String): Uri {
         val collection = collection(folder, mime)
         if (record.baseFile.exists()) {
             val saved = JSONObject(record.readFully().decodeToString())
             check(saved.getString("grant") == grant && saved.getString("target") == target)
-            val uri = Uri.parse(saved.getString("uri"))
-            check(uri.toString().startsWith("$collection/") && owned(uri, folder, true))
-            return uri
+            if (saved.has("uri")) {
+                val uri = Uri.parse(saved.getString("uri"))
+                check(uri.toString().startsWith("$collection/") && owned(uri, folder, true))
+                return uri
+            }
+            ExportAuthorization(this).discardPending(grant, UUID.fromString(record.baseFile.nameWithoutExtension))
         }
+        // 插入前持久化任务名，进程在取得 URI 前退出也可定位唯一待发布行。
+        val suffix = target.substringAfterLast('/').substringAfterLast('.', "")
+        val temporary = "srx-${record.baseFile.nameWithoutExtension}" + if (suffix.isEmpty()) "" else ".$suffix"
+        val saved = JSONObject().put("grant", grant).put("target", target).put("temporary", temporary)
+        savePending(record, saved)
         val values = ContentValues().apply {
             put(MediaColumns.RELATIVE_PATH, folder)
-            put(MediaColumns.DISPLAY_NAME, target.substringAfterLast('/'))
+            put(MediaColumns.DISPLAY_NAME, temporary)
             if (mime.isNotEmpty()) put(MediaColumns.MIME_TYPE, mime)
             put(MediaColumns.IS_PENDING, 1)
         }
         val uri = requireNotNull(contentResolver.insert(collection, values))
         try {
-            val saved = JSONObject().put("grant", grant).put("target", target).put("uri", uri.toString())
-            val stream = record.startWrite()
-            try {
-                stream.write(saved.toString().toByteArray())
-                record.finishWrite(stream)
-            } catch (e: IOException) {
-                record.failWrite(stream)
-                throw e
-            }
-            check(record.readFully().decodeToString() == saved.toString())
+            savePending(record, saved.put("uri", uri.toString()))
             return uri
         } catch (e: Exception) {
             discard(record, uri, folder)
@@ -285,7 +296,12 @@ class ExportJob : JobService() {
         authorization.withGrant(source, grant) {
             if (isPending) {
                 check(owned(uri, folder, true))
-                val values = ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }
+                val saved = JSONObject(record.readFully().decodeToString())
+                check(saved.getString("uri") == uri.toString() && saved.getString("grant") == grant)
+                val values = ContentValues().apply {
+                    if (saved.has("temporary")) put(MediaColumns.DISPLAY_NAME, target.substringAfterLast('/'))
+                    put(MediaColumns.IS_PENDING, 0)
+                }
                 check(contentResolver.update(uri, values, "is_pending=1", null) == 1)
             }
             check(owned(uri, folder, false))
