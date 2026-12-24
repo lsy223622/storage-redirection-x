@@ -33,6 +33,7 @@ public final class ExportService {
         private long delay = 5000;
         long until;
         String reason;
+        String grant;
 
         boolean waiting() {
             return SystemClock.elapsedRealtime() < until;
@@ -200,8 +201,7 @@ public final class ExportService {
         }
     }
 
-    private void check(ExportRegistry registry, String id, Set<String> active) throws Exception {
-        active.add(id);
+    private void check(ExportRegistry registry, String id) throws Exception {
         if (!registry.valid(id)) {
             queues.remove(id);
             return;
@@ -247,21 +247,27 @@ public final class ExportService {
                     if (!name.endsWith(".json")) continue;
                     recordsSeen.add(file);
                     Retry retry = retries.get(file);
+                    if (retry != null && retry.grant == null && retry.waiting()) continue;
                     String id = null;
                     try {
-                        boolean requested = ExportStatus.requested(file);
-                        if (!requested && retry != null && retry.waiting()) continue;
                         id = json(read(file)).getString("id");
-                        if (requested && ExportStatus.consume(file, id)) {
+                        active.add(id);
+                        // 同一路径重新授权后不能继承上一代扫描退避。
+                        if (retry != null && !id.equals(retry.grant)) {
+                            retries.remove(file);
+                            retry = null;
+                        }
+                        if (ExportStatus.requested(file) && ExportStatus.consume(file, id)) {
                             ExportQueue queue = queues.get(id);
                             if (queue != null) queue.retryNow();
                         } else if (retry != null && retry.waiting()) continue;
-                        check(new ExportRegistry(client, name.substring(0, name.length() - 5)), id, active);
+                        check(new ExportRegistry(client, name.substring(0, name.length() - 5)), id);
                         ExportQueue queue = queues.get(id);
                         ExportStatus.report(file, id, queue == null ? "" : queue.failure());
                         retries.remove(file);
                     } catch (Exception e) {
                         Retry failed = retries.computeIfAbsent(file, key -> new Retry());
+                        failed.grant = id;
                         failed.fail(e);
                         if (id != null) ExportStatus.report(file, id, "notice".equals(failed.reason) ? "notice" : "scan");
                     }
