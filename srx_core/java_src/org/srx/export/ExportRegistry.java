@@ -268,6 +268,13 @@ public final class ExportRegistry {
                 || changeTime().equals(ledger.getString("ctime")));
     }
 
+    static boolean capacityFailure(Throwable error) {
+        if (error instanceof java.util.concurrent.ExecutionException) error = error.getCause();
+        if (!(error instanceof IOException)) return false;
+        String message = error.getMessage();
+        return "ledger_limit".equals(message) || "inventory_limit".equals(message) || "response_limit".equals(message);
+    }
+
     public static void main(String[] args) throws Exception {
         Os.umask(0077);
         ExportRegistry registry = new ExportRegistry(args[1], args[2]);
@@ -280,6 +287,10 @@ public final class ExportRegistry {
                     registry.register(args[3]);
                 } catch (java.util.concurrent.TimeoutException timeout) {
                     System.out.println("baseline_timeout");
+                    return;
+                } catch (IOException | java.util.concurrent.ExecutionException error) {
+                    if (!capacityFailure(error)) throw error;
+                    System.out.println("capacity");
                     return;
                 }
                 break;

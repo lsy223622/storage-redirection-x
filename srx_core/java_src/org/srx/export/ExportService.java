@@ -41,7 +41,8 @@ public final class ExportService {
 
         void fail(Exception e) {
             if (delay == 5000) Log.w(TAG, "delivery paused", e);
-            reason = e instanceof java.util.concurrent.TimeoutException ? "read"
+            reason = capacityFailure(e) ? "capacity"
+                    : e instanceof java.util.concurrent.TimeoutException ? "read"
                     : "notice_timeout".equals(e.getMessage()) || "notice_failed".equals(e.getMessage())
                     ? "notice" : "delivery";
             delay = Math.min(delay * 2, 120000);
@@ -269,7 +270,8 @@ public final class ExportService {
                         Retry failed = retries.computeIfAbsent(file, key -> new Retry());
                         failed.grant = id;
                         failed.fail(e);
-                        if (id != null) ExportStatus.report(file, id, "notice".equals(failed.reason) ? "notice" : "scan");
+                        if (id != null) ExportStatus.report(file, id,
+                                "delivery".equals(failed.reason) ? "scan" : failed.reason);
                     }
                 }
             }

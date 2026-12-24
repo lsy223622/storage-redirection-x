@@ -79,6 +79,7 @@
     <string name="export_notice_failed">Could not reach the app</string>
     <string name="export_read_failed">Source read timed out</string>
     <string name="export_scan_failed">Could not scan or reconcile files</string>
+    <string name="export_capacity">File list or export history limit reached. Narrow the source scope.</string>
     <string name="export_delivery_failed">Could not deliver files</string>
     <string name="export_requested">Retry requested</string>
     <string name="export_backoff">Will retry automatically</string>

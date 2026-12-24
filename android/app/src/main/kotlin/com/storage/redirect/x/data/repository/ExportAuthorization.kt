@@ -29,6 +29,8 @@ internal fun ByteArray.sha256(): String = MessageDigest.getInstance("SHA-256")
 
 // 每次消费都要重验两端身份和隔离配置。
 class ExportAuthorization(context: Context) {
+    class CapacityException : IOException()
+
     private val app = context.applicationContext
     private val repository = ExportRuleRepository(app)
 
@@ -140,6 +142,7 @@ class ExportAuthorization(context: Context) {
                     when (module("register", name, id)) {
                         "ok" -> Unit
                         "baseline_timeout" -> throw java.util.concurrent.TimeoutException()
+                        "capacity" -> throw CapacityException()
                         else -> throw IOException("register_failed")
                     }
                 } catch (error: Exception) {

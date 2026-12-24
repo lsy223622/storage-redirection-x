@@ -144,7 +144,13 @@ final class ExportFiles {
                     result.write(buf, 0, n);
                 }
             }
-            if (process.waitFor() != 0) throw new IOException(operation);
+            if (process.waitFor() != 0) {
+                String error = json(result.toByteArray()).optString("error");
+                if (error.equals("inventory_limit") || error.equals("request_too_large")) {
+                    throw new IOException("inventory_limit");
+                }
+                throw new IOException(operation);
+            }
             return json(result.toByteArray());
         } finally {
             timeout.cancel();

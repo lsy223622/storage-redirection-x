@@ -92,6 +92,8 @@ internal fun ExportPage(
                 throw e
             } catch (_: java.util.concurrent.TimeoutException) {
                 failure = R.string.export_baseline_timeout
+            } catch (_: ExportAuthorization.CapacityException) {
+                failure = R.string.export_capacity
             } catch (_: Exception) {
                 failure = error
             } finally {
@@ -277,6 +279,7 @@ internal fun ExportPage(
                                         "notice" -> R.string.export_notice_failed
                                         "read" -> R.string.export_read_failed
                                         "scan" -> R.string.export_scan_failed
+                                        "capacity" -> R.string.export_capacity
                                         else -> R.string.export_delivery_failed
                                     }),
                                     summary = stringResource(if (snapshot.requested) R.string.export_requested else R.string.export_backoff),
