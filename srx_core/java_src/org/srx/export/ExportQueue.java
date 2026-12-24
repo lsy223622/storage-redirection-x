@@ -97,7 +97,7 @@ final class ExportQueue {
         }
         JSONObject issued = ledger.getJSONObject("issued");
         Set<String> present = new HashSet<>();
-        boolean changed = ExportHistory.reconcile(files.registry, ledger, inventory);
+        boolean changed = files.reconcileHistory(ledger, inventory);
         JSONObject ready = null;
         JSONObject retry = null;
         long earliest = Long.MAX_VALUE;

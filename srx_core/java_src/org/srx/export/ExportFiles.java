@@ -153,14 +153,14 @@ final class ExportFiles {
         }
     }
 
-    void baseline(boolean includeChanges) throws Exception {
+    JSONObject baseline(boolean includeChanges) throws Exception {
         // 只让确认线程落盘，超时后即使阻塞读取返回也不能创建基线。
         FutureTask<JSONObject> task = new FutureTask<>(() -> buildBaseline(includeChanges));
         Thread worker = new Thread(task, "srx-export-baseline");
         worker.setDaemon(true);
         worker.start();
         try {
-            persist(task.get(30, TimeUnit.SECONDS));
+            return task.get(30, TimeUnit.SECONDS);
         } finally {
             task.cancel(true);
         }
@@ -199,7 +199,18 @@ final class ExportFiles {
     }
 
     void persist(JSONObject ledger) throws Exception {
-        registry.saveLedger(ledger);
+        withStateLock(() -> {
+            registry.requireGrant(id);
+            registry.saveLedger(ledger);
+            return null;
+        });
+    }
+
+    boolean reconcileHistory(JSONObject ledger, JSONArray inventory) throws Exception {
+        return withStateLock(() -> {
+            registry.requireGrant(id);
+            return ExportHistory.reconcile(registry, ledger, inventory);
+        });
     }
 
     // 仅检查物理目录中是否有同名项，不打开或改写已有目标。

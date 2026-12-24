@@ -14,10 +14,14 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -202,6 +206,15 @@ public final class ExportRegistry {
         }
     }
 
+    // 服务和注册命令分属不同进程。锁文件不能随账本替换或撤销而删除。
+    static <T> T withStateLock(Callable<T> action) throws Exception {
+        try (FileChannel channel = FileChannel.open(new File(MODULE, ".export-state.lock").toPath(),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock lock = channel.lock()) {
+            return action.call();
+        }
+    }
+
     // 注册只接受 Root 主动提交的本机确认，任务连接不能创建或刷新授权。
     void register(String id) throws Exception {
         byte[] grant = read(local);
@@ -210,13 +223,35 @@ public final class ExportRegistry {
                 || !snapshot().equals(data.getString("snapshot"))) throw new SecurityException("stale");
         if (data.getInt("delivery") != 1) throw new SecurityException("confirmation");
         ExportFiles files = new ExportFiles(this, id);
-        files.baseline(data.optBoolean("includeChanges"));
+        JSONObject baseline = files.baseline(data.optBoolean("includeChanges"));
         files.publications();
-        if (!snapshot().equals(data.getString("snapshot")) || !MessageDigest.isEqual(grant, read(local))) {
-            throw new SecurityException("changed");
+        if (!snapshot().equals(data.getString("snapshot"))) throw new SecurityException("changed");
+        withStateLock(() -> {
+            if (!MessageDigest.isEqual(grant, read(local))) throw new SecurityException("changed");
+            saveLedger(baseline);
+            ExportStatus.clear(record);
+            save(record, grant);
+            return null;
+        });
+    }
+
+    void requireGrant(String id) throws Exception {
+        if (!record.isFile() || !local.isFile()) throw new SecurityException("revoked");
+        byte[] grant = read(record);
+        if (!id.equals(json(grant).getString("id")) || !MessageDigest.isEqual(grant, read(local))) {
+            throw new SecurityException("revoked");
         }
-        ExportStatus.clear(record);
-        save(record, grant);
+    }
+
+    private void revoke() throws Exception {
+        withStateLock(() -> {
+            Files.deleteIfExists(record.toPath());
+            Files.deleteIfExists(state.toPath());
+            ExportHistory.clear(this);
+            ExportStatus.clear(record);
+            return null;
+        });
+        ExportProof.fetch(this, null, 0);
     }
 
     boolean valid(String id) throws Exception {
@@ -256,11 +291,7 @@ public final class ExportRegistry {
                 System.out.println(registry.valid(args[3]));
                 return;
             case "revoke":
-                Files.deleteIfExists(registry.record.toPath());
-                Files.deleteIfExists(registry.state.toPath());
-                ExportHistory.clear(registry);
-                ExportStatus.clear(registry.record);
-                ExportProof.fetch(registry, null, 0);
+                registry.revoke();
                 break;
             default:
                 throw new IllegalArgumentException();
