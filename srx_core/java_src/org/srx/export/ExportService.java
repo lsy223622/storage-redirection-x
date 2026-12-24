@@ -149,6 +149,36 @@ public final class ExportService {
         }
     }
 
+    // 仅发送本地事务编号，由应用在授权锁内核对并清理自己的待发布行。
+    private static void reconcile(ExportFiles files, JSONObject ledger, int uid) throws Exception {
+        ExportRegistry registry = files.registry;
+        File directory = new File(registry.local.getParentFile().getParentFile(), "export_pending");
+        File[] records = directory.listFiles();
+        if (records == null || records.length == 0) return;
+        Set<String> live = new HashSet<>();
+        JSONObject queue = ledger.getJSONObject("queue");
+        for (java.util.Iterator<String> it = queue.keys(); it.hasNext();) {
+            JSONObject task = queue.getJSONObject(it.next());
+            if (!task.optBoolean("conflict") && !task.optBoolean("invalid")) live.add(task.getString("task"));
+        }
+        for (File record : records) {
+            String name = record.getName();
+            if (!name.endsWith(".json")) continue;
+            String task = name.substring(0, name.length() - 5);
+            if (live.contains(task) || !files.id.equals(json(read(record)).getString("grant"))) continue;
+            try (LocalSocket socket = notifyClient(registry.client)) {
+                if (socket.getPeerCredentials().getUid() != uid || uid != peer(files)) throw new SecurityException();
+                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                out.writeByte(5);
+                out.writeUTF(task);
+                out.writeUTF(files.id);
+                out.writeUTF(registry.source);
+                if (socket.getInputStream().read() != 1) throw new IOException("cleanup");
+            }
+            return;
+        }
+    }
+
     private void check(ExportRegistry registry, Set<String> active) throws Exception {
         String id = json(read(registry.record)).getString("id");
         active.add(id);
@@ -156,7 +186,8 @@ public final class ExportService {
             queues.remove(id);
             return;
         }
-        if ((registry.info(registry.client).applicationInfo.flags & ApplicationInfo.FLAG_STOPPED) != 0) return;
+        ApplicationInfo client = registry.info(registry.client).applicationInfo;
+        if ((client.flags & ApplicationInfo.FLAG_STOPPED) != 0) return;
         ExportFiles files = new ExportFiles(registry, id);
         JSONObject ledger = json(read(registry.state));
         if (!id.equals(ledger.getString("id"))) return;
@@ -171,7 +202,10 @@ public final class ExportService {
             queues.put(id, queue);
         }
         JSONObject ready = queue.next(files, ledger);
-        if (ready == null) return;
+        if (ready == null) {
+            reconcile(files, ledger, client.uid);
+            return;
+        }
         String task = ready.getString("task");
         try {
             deliver(files, ready, ledger);

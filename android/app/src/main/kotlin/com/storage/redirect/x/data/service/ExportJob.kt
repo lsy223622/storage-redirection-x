@@ -86,7 +86,17 @@ class ExportJob : JobService() {
                 check(socket.peerCredentials.uid == 0)
                 socket.soTimeout = 120000
                 val input = DataInputStream(socket.inputStream)
-                check(input.read() == 4)
+                val operation = input.read()
+                if (operation == 5) {
+                    val task = UUID.fromString(input.readUTF())
+                    val grant = input.readUTF()
+                    val source = input.readUTF()
+                    val authorization = ExportAuthorization(this)
+                    authorization.withGrant(source, grant) { authorization.discardPending(grant, task) }
+                    socket.outputStream.write(1)
+                    return
+                }
+                check(operation == 4)
                 val fd = requireNotNull(socket.ancillaryFileDescriptors?.singleOrNull())
                 try {
                     publish(socket, fd, input)

@@ -184,10 +184,16 @@ class ExportAuthorization(context: Context) {
         if (!revoked.delete()) throw IOException("revoke_failed")
     }
 
-    private fun discardPending(id: String) {
+    internal fun discardPending(id: String, task: UUID? = null) {
         val directory = File(app.noBackupFilesDir, "export_pending")
         if (!directory.exists()) return
-        val records = directory.listFiles() ?: throw IOException("pending_list")
+        val records = if (task == null) {
+            directory.listFiles() ?: throw IOException("pending_list")
+        } else {
+            val file = File(directory, "$task.json")
+            if (!file.exists()) return
+            arrayOf(file)
+        }
         for (file in records) {
             if (file.extension != "json") continue
             val record = AtomicFile(file)

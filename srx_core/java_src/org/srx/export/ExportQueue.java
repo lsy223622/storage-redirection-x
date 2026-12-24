@@ -131,10 +131,16 @@ final class ExportQueue {
         Iterator<String> keys = queue.keys();
         while (keys.hasNext()) {
             String path = keys.next();
-            if (!present.contains(path) && !queue.getJSONObject(path).has("uri")) {
+            if (present.contains(path)) continue;
+            JSONObject task = queue.getJSONObject(path);
+            if (task.has("uri")) {
+                // 已发过许可的路径不能在来源消失后重新交付。
+                if (task.optBoolean("conflict")) continue;
+                task.put("conflict", true);
+            } else {
                 keys.remove();
-                changed = true;
             }
+            changed = true;
         }
         if (changed) {
             if (!files.registry.valid(files.id)) throw new SecurityException("revoked");
