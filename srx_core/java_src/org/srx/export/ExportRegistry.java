@@ -80,7 +80,12 @@ public final class ExportRegistry {
     }
 
     JSONObject ledger() throws Exception {
-        byte[] data = read(state);
+        JSONObject ledger = decode(read(state));
+        if (ledger.has("history")) ledger.put("issued", ledger.remove("activeIssued"));
+        return ledger;
+    }
+
+    static JSONObject decode(byte[] data) throws Exception {
         if (data.length < 2 || data[0] != 0x1f || data[1] != (byte) 0x8b) return json(data);
         try (GZIPInputStream input = new GZIPInputStream(new ByteArrayInputStream(data))) {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -95,9 +100,19 @@ public final class ExportRegistry {
     }
 
     void saveLedger(JSONObject ledger) throws Exception {
+        // 旧执行端只认识完整的 issued，不能把归档后的活跃子集当作全部交付记录。
+        if (ledger.has("history")) ledger.put("activeIssued", ledger.remove("issued"));
+        try {
+            save(state, encode(ledger, false));
+        } finally {
+            if (ledger.has("history")) ledger.put("issued", ledger.remove("activeIssued"));
+        }
+    }
+
+    static byte[] encode(JSONObject ledger, boolean archive) throws Exception {
         byte[] data = ledger.toString().getBytes(StandardCharsets.UTF_8);
         if (data.length > MAX_LEDGER) throw new IOException("ledger_limit");
-        if (data.length > MAX_FILE) {
+        if (archive || data.length > MAX_FILE) {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             try (GZIPOutputStream gzip = new GZIPOutputStream(output)) {
                 gzip.write(data);
@@ -105,7 +120,7 @@ public final class ExportRegistry {
             if (output.size() > MAX_FILE) throw new IOException("ledger_limit");
             data = output.toByteArray();
         }
-        save(state, data);
+        return data;
     }
 
     @SuppressWarnings("deprecation")
@@ -243,6 +258,7 @@ public final class ExportRegistry {
             case "revoke":
                 Files.deleteIfExists(registry.record.toPath());
                 Files.deleteIfExists(registry.state.toPath());
+                ExportHistory.clear(registry);
                 ExportStatus.clear(registry.record);
                 ExportProof.fetch(registry, null, 0);
                 break;

@@ -97,7 +97,7 @@ final class ExportQueue {
         }
         JSONObject issued = ledger.getJSONObject("issued");
         Set<String> present = new HashSet<>();
-        boolean changed = false;
+        boolean changed = ExportHistory.reconcile(files.registry, ledger, inventory);
         JSONObject ready = null;
         JSONObject retry = null;
         long earliest = Long.MAX_VALUE;
@@ -112,7 +112,7 @@ final class ExportQueue {
             if (issued.has(path) && previous == null) continue;
             present.add(path);
             String version = file.getString("version");
-            if (previous != null && version.equals(previous.getString("version"))) continue;
+            if (previous != null && version.equals(previous.optString("version"))) continue;
             // 已暂停的冲突及相同版本的无效文件不需要重复枚举来源进程的写句柄。
             JSONObject task = queue.optJSONObject(path);
             if (task != null && (task.optBoolean("conflict") || task.optBoolean("skipped") ||

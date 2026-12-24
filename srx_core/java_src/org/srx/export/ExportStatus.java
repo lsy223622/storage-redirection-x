@@ -73,10 +73,15 @@ final class ExportStatus {
         if (!id.equals(ledger.getString("id"))) throw new SecurityException("stale");
         JSONObject issued = ledger.getJSONObject("issued");
         JSONObject queue = ledger.optJSONObject("queue");
-        int updated = 0, pending = 0, conflict = 0, skipped = 0, invalid = 0;
-        for (Iterator<String> it = issued.keys(); it.hasNext();) {
-            JSONObject copy = issued.optJSONObject(it.next());
-            if (copy != null && copy.optBoolean("updated")) updated++;
+        int total = issued.length(), updated = ExportHistory.updated(issued);
+        int pending = 0, conflict = 0, skipped = 0, invalid = 0;
+        JSONObject history = ledger.optJSONObject("history");
+        if (history != null) {
+            for (Iterator<String> it = history.keys(); it.hasNext();) {
+                JSONObject entry = history.getJSONObject(it.next());
+                total += entry.getInt("count");
+                updated += entry.getInt("updated");
+            }
         }
         if (queue != null) {
             for (Iterator<String> it = queue.keys(); it.hasNext();) {
@@ -97,7 +102,7 @@ final class ExportStatus {
             save(request, id.getBytes(StandardCharsets.UTF_8));
             requested = true;
         }
-        return new JSONObject().put("running", running).put("issued", issued.length())
+        return new JSONObject().put("running", running).put("issued", total)
                 .put("updated", updated).put("pending", pending).put("conflict", conflict)
                 .put("skipped", skipped).put("invalid", invalid)
                 .put("failure", reason).put("requested", requested);
