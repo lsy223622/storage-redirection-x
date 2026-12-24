@@ -431,24 +431,28 @@ public final class FileMonitorHooks extends Hooker {
       return 0;
     boolean observe = isEnabled;
     boolean publish = isForeignMedia && MediaPublication.active(uid);
-    boolean scopeParent = parent != null && kind.equals("media_insert");
-    if (!observe && !publish && !scopeParent)
+    ContentValues values = (ContentValues) args[2];
+    boolean release = isForeignMedia && kind.equals("media_update") && values != null
+        && "0".equals(values.getAsString("is_pending")) && !values.containsKey("_data")
+        && !values.containsKey("relative_path");
+    if (!observe && !publish && parent == null && !release)
       return callBackup(args);
     INSIDE_PROVIDER.set(true);
     try {
       Uri uri = (Uri) args[1];
-      ContentValues values = (ContentValues) args[2];
       ArrayList<String> before = new ArrayList<>();
       if (observe && kind.endsWith("update"))
         before = paths(uri, args, 3);
       MediaPublication change = publish ? MediaPublication.begin(provider, uid, kind, uri, values) : null;
       Object result;
-      if (scopeParent) {
-        Hooker.setInsertParent(parent, uid);
+      if (release)
+        parent = MediaPublication.releaseParent(provider, uid, uri, change);
+      if (parent != null && (kind.equals("media_insert") || release)) {
+        Hooker.setMediaParent(parent, uid);
         try {
           result = callBackup(args);
         } finally {
-          Hooker.setInsertParent(null, uid);
+          Hooker.setMediaParent(null, uid);
         }
       } else {
         result = callBackup(args);

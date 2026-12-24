@@ -6,22 +6,22 @@ use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-struct InsertParent {
+struct MediaParent {
     uid: i32,
     path: String,
     target: Option<CString>,
 }
 
 thread_local! {
-    static INSERT_PARENT: RefCell<Option<InsertParent>> = const { RefCell::new(None) };
+    static MEDIA_PARENT: RefCell<Option<MediaParent>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn set_insert_parent(parent: Option<String>, uid: i32) {
-    INSERT_PARENT.set(parent.map(|mut path| {
+pub(crate) fn set_media_parent(parent: Option<String>, uid: i32) {
+    MEDIA_PARENT.set(parent.map(|mut path| {
         if path.ends_with('/') {
             path.pop();
         }
-        InsertParent {
+        MediaParent {
             uid,
             path,
             target: None,
@@ -29,9 +29,9 @@ pub(crate) fn set_insert_parent(parent: Option<String>, uid: i32) {
     }));
 }
 
-// 只跟踪本次插入实际尝试创建的同一调用方沙盒目录，公共映射与索引路径保持原样。
-pub(super) fn track_insert_mkdir(hub: &InterceptHub, path: &str, target: &str) {
-    INSERT_PARENT.with_borrow_mut(|slot| {
+// 只跟踪本次媒体操作实际尝试创建的同一调用方沙盒目录，公共映射与索引路径保持原样。
+pub(super) fn track_media_mkdir(hub: &InterceptHub, path: &str, target: &str) {
+    MEDIA_PARENT.with_borrow_mut(|slot| {
         let Some(parent) = slot else { return };
         if parent.path != path || parent.uid != hub.get_current_caller_uid() {
             return;
@@ -53,11 +53,11 @@ pub(super) fn track_insert_mkdir(hub: &InterceptHub, path: &str, target: &str) {
 }
 
 // 仅让 mkdirs 后的存在性检查访问实际目录，尾部斜杠使普通文件不能通过检查。
-unsafe fn insert_directory(path: *const c_char, mode: c_int) -> Option<CString> {
+unsafe fn media_directory(path: *const c_char, mode: c_int) -> Option<CString> {
     if mode != libc::F_OK || path.is_null() {
         return None;
     }
-    INSERT_PARENT.with_borrow(|slot| {
+    MEDIA_PARENT.with_borrow(|slot| {
         let parent = slot.as_ref()?;
         let target = parent.target.as_ref()?;
         (CStr::from_ptr(path).to_bytes() == parent.path.as_bytes()).then(|| target.clone())
@@ -244,7 +244,7 @@ pub unsafe extern "C" fn hooked_access(pathname: *const c_char, mode: c_int) -> 
         |hub| {
             hub.increment_access_calls();
             if should_bypass_system_writer_query(hub, "access") {
-                let directory = insert_directory(pathname, mode);
+                let directory = media_directory(pathname, mode);
                 let pathname = directory.as_ref().map_or(pathname, |dir| dir.as_ptr());
                 return runtime::call_prev(
                     self_ptr,
@@ -293,7 +293,7 @@ pub unsafe extern "C" fn hooked_faccessat(
         |hub| {
             hub.increment_access_calls();
             if should_bypass_system_writer_query(hub, "faccessat") {
-                let directory = insert_directory(pathname, mode);
+                let directory = media_directory(pathname, mode);
                 let pathname = directory.as_ref().map_or(pathname, |dir| dir.as_ptr());
                 return runtime::call_prev(
                     self_ptr,

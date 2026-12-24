@@ -41,10 +41,6 @@ final class MediaPublication {
       grant = request.getString("grant");
       uid = request.getInt("uid");
     }
-
-    String root() {
-      return "/storage/emulated/0/Android/data/" + source + "/sdcard/";
-    }
   }
 
   private static final class Pending {
@@ -105,10 +101,34 @@ final class MediaPublication {
     this.pending = pending;
   }
 
-  private static Pending row(ContentProvider provider, Watch w, Uri uri) {
+  // 单项解除 pending 时常只传状态，目录只能取自调用方自己的待发布行。
+  static String releaseParent(ContentProvider provider, int uid, Uri uri, MediaPublication change) {
+    if (uid / 100000 != 0 || uri == null || !"media".equals(uri.getAuthority())
+        || uri.getPathSegments().isEmpty()) return null;
+    String volume = uri.getPathSegments().get(0);
+    if (!"external_primary".equals(volume) && !"external".equals(volume)) return null;
+    String item = uri.getLastPathSegment();
+    if (item == null || !android.text.TextUtils.isDigitsOnly(item)) return null;
+    try {
+      Pending p = change != null ? change.pending : row(provider, provider.getCallingPackage(), uri);
+      if (p == null) return null;
+      return "/storage/emulated/0/" + p.path.substring(0, p.path.lastIndexOf('/'));
+    } catch (RuntimeException error) {
+      Log.w("SRXExport", "Cannot resolve pending directory");
+      return null;
+    }
+  }
+
+  private static String root(String source) {
+    return "/storage/emulated/0/Android/data/" + source + "/sdcard/";
+  }
+
+  private static Pending row(ContentProvider provider, String source, Uri uri) {
+    if (source == null) return null;
+    String root = root(source);
     String[] columns = {"_data", "owner_package_name", "is_pending", "_display_name", "relative_path"};
     try (Cursor c = provider.query(uri, columns, null, null, null)) {
-      if (c == null || !c.moveToFirst() || !w.source.equals(c.getString(1)) || c.getInt(2) != 1)
+      if (c == null || !c.moveToFirst() || !source.equals(c.getString(1)) || c.getInt(2) != 1)
         return null;
       String data = c.getString(0);
       String name = c.getString(3);
@@ -118,9 +138,9 @@ final class MediaPublication {
         return null;
       String temp = data.substring(data.lastIndexOf('/') + 1);
       if (!temp.startsWith(".pending-") || !temp.endsWith("-" + name)
-          || !(data.equals("/storage/emulated/0/" + dir + temp) || data.equals(w.root() + dir + temp)))
+          || !(data.equals("/storage/emulated/0/" + dir + temp) || data.equals(root + dir + temp)))
         return null;
-      return new Pending(w.root() + dir + temp, dir + name);
+      return new Pending(root + dir + temp, dir + name);
     }
   }
 
@@ -143,7 +163,7 @@ final class MediaPublication {
         p = w.pending.remove(uri);
         if (p == null || p.opened == null) return null;
       }
-      Pending current = row(provider, w, uri);
+      Pending current = row(provider, w.source, uri);
       if (current == null || !p.temporary.equals(current.temporary) || !p.path.equals(current.path)
           || !same(p.opened, Os.lstat(p.temporary))) return null;
       return new MediaPublication(w, uri, p);
@@ -162,7 +182,7 @@ final class MediaPublication {
         Pending p = w.pending.get(uri);
         if (p == null || p.opened != null) return null;
       }
-      Pending current = row(provider, w, uri);
+      Pending current = row(provider, w.source, uri);
       if (current == null) return null;
       try {
         Os.lstat(current.temporary);
@@ -208,7 +228,7 @@ final class MediaPublication {
           remember(watch.pending, item, p);
         }
       } else if (pending != null && Integer.valueOf(1).equals(result)) {
-        StructStat s = Os.lstat(watch.root() + pending.path);
+        StructStat s = Os.lstat(root(watch.source) + pending.path);
         if (!same(pending.opened, s) || s.st_size <= 0) return;
         String version = s.st_dev + ":" + s.st_ino + ":" + s.st_size + ":" + s.st_mtim.tv_sec
             + ":" + s.st_mtim.tv_nsec + ":" + s.st_ctim.tv_sec + ":" + s.st_ctim.tv_nsec;

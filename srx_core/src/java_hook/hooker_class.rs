@@ -79,9 +79,9 @@ pub fn init(env: *mut JNIEnv, hooker_class: jclass) -> bool {
             fnPtr: filter_path as *mut _,
         },
         JNINativeMethod {
-            name: c"setInsertParent".as_ptr() as *mut _,
+            name: c"setMediaParent".as_ptr() as *mut _,
             signature: c"(Ljava/lang/String;I)V".as_ptr() as *mut _,
-            fnPtr: set_insert_parent as *mut _,
+            fnPtr: set_media_parent as *mut _,
         },
         JNINativeMethod {
             name: RESOLVE_REDIRECT_PATH_NAME.as_ptr() as *mut _,
@@ -170,14 +170,14 @@ unsafe extern "C" fn filter_path(
     new_jstring_utf8(env, &rewritten)
 }
 
-unsafe extern "C" fn set_insert_parent(
+unsafe extern "C" fn set_media_parent(
     env: *mut JNIEnv,
     _class: jclass,
     path: jstring,
     caller_uid: jni_sys::jint,
 ) {
     let parent = (!path.is_null()).then(|| crate::zygisk::jni::get_jstring_utf8(env, path));
-    crate::hook::set_insert_parent(parent, caller_uid);
+    crate::hook::set_media_parent(parent, caller_uid);
 }
 
 // 未命中重定向时返回 null，由 Java 侧保留原路径
