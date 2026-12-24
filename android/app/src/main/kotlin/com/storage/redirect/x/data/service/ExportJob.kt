@@ -108,7 +108,7 @@ class ExportJob : JobService() {
                     socket.outputStream.write(1)
                     return
                 }
-                check(operation == 4)
+                check(operation == 6)
                 val fd = requireNotNull(socket.ancillaryFileDescriptors?.singleOrNull())
                 try {
                     publish(socket, fd, input)
@@ -158,6 +158,30 @@ class ExportJob : JobService() {
             it.moveToFirst() && it.getString(0) == packageName && it.getString(1) == folder &&
                 (it.getInt(2) != 0) == pending
         } == true
+    }
+
+    private fun displayName(uri: Uri, folder: String): String? {
+        val columns = arrayOf(MediaColumns.OWNER_PACKAGE_NAME, MediaColumns.RELATIVE_PATH,
+            MediaColumns.IS_PENDING, MediaColumns.DISPLAY_NAME, MediaColumns.IS_TRASHED)
+        return contentResolver.query(uri, columns, null, null, null)?.use {
+            if (it.moveToFirst() && it.getString(0) == packageName && it.getString(1) == folder &&
+                it.getInt(2) == 0 && it.getInt(4) == 0) it.getString(3) else null
+        }
+    }
+
+    private suspend fun unchanged(previous: JSONObject, folder: String, mime: String): Boolean {
+        val uri = Uri.parse(previous.getString("uri"))
+        if (!uri.toString().startsWith("${collection(folder, mime)}/")) return false
+        val name = previous.getString("name")
+        return try {
+            if (displayName(uri, folder) != name) return false
+            val hash = digest(uri).joinToString("") { "%02x".format(it) }
+            hash == previous.getString("digest") && displayName(uri, folder) == name
+        } catch (_: IOException) {
+            return false
+        } catch (_: SecurityException) {
+            return false
+        }
     }
 
     private fun matchesMedia(fd: FileDescriptor, mime: String): Boolean {
@@ -264,6 +288,8 @@ class ExportJob : JobService() {
         val target = input.readUTF()
         val mime = input.readUTF()
         val proposal = input.readUTF()
+        val previous = input.readUTF().takeIf { it.isNotEmpty() }?.let { JSONObject(it) }
+        val skip = input.readBoolean()
         val folder = target.substringBeforeLast('/') + "/"
         require(folder.count { it == '/' } >= 2 && ".." !in target.split('/'))
         coroutineContext.ensureActive()
@@ -271,6 +297,10 @@ class ExportJob : JobService() {
         val output = DataOutputStream(socket.outputStream)
         if (!matchesMedia(fd, mime)) {
             output.writeByte(0)
+            return
+        }
+        if (previous != null && !unchanged(previous, folder, mime)) {
+            output.writeByte(2)
             return
         }
         Os.lseek(fd, 0, OsConstants.SEEK_SET)
@@ -287,7 +317,7 @@ class ExportJob : JobService() {
             output.writeByte(2)
             return
         }
-        output.writeByte(1)
+        output.writeByte(if (isPending) 1 else 4)
         // 模块已记录的副本只读复核，禁止重写或另建一份。
         var canDiscard = proposal.isEmpty()
         try {
@@ -298,6 +328,7 @@ class ExportJob : JobService() {
             output.writeUTF(uri.toString())
             val decision = input.read()
             canDiscard = decision == 0 && proposal.isEmpty()
+            if (decision == 0) return
             check(decision == 1)
             coroutineContext.ensureActive()
         } finally {
@@ -305,20 +336,42 @@ class ExportJob : JobService() {
                 authorization.withGrant(source, grant) { discard(record, uri, folder) }
             }
         }
-        authorization.withGrant(source, grant) {
+        if (isPending && previous != null && !unchanged(previous, folder, mime)) {
+            output.writeByte(2)
+            return
+        }
+        val requested = target.substringAfterLast('/')
+        val name = authorization.withGrant(source, grant) {
             if (isPending) {
                 check(owned(uri, folder, true))
                 val saved = JSONObject(record.readFully().decodeToString())
                 check(saved.getString("uri") == uri.toString() && saved.getString("grant") == grant)
+                if (skip) {
+                    val reserve = ContentValues().apply { put(MediaColumns.DISPLAY_NAME, requested) }
+                    check(contentResolver.update(uri, reserve, "is_pending=1", null) == 1)
+                    val exact = contentResolver.query(uri, arrayOf(MediaColumns.DISPLAY_NAME), null, null, null)?.use {
+                        it.moveToFirst() && it.getString(0) == requested
+                    }
+                    if (exact != true) {
+                        discard(record, uri, folder)
+                        return@withGrant null
+                    }
+                }
                 val values = ContentValues().apply {
-                    if (saved.has("temporary")) put(MediaColumns.DISPLAY_NAME, target.substringAfterLast('/'))
+                    if (saved.has("temporary") && !skip) put(MediaColumns.DISPLAY_NAME, requested)
                     put(MediaColumns.IS_PENDING, 0)
                 }
                 check(contentResolver.update(uri, values, "is_pending=1", null) == 1)
             }
-            check(owned(uri, folder, false))
+            val actual = requireNotNull(displayName(uri, folder))
             record.delete()
+            actual
+        }
+        if (name == null || (skip && name != requested)) {
+            output.writeByte(if (name == null) 3 else 2)
+            return
         }
         output.writeByte(1)
+        output.writeUTF(name)
     }
 }

@@ -210,8 +210,7 @@ internal fun ExportPage(
                     val enabled = rules.filter { it.flag("enabled") }
                     val canDeliver = enabled.all {
                         val filter = it["match"].takeUnless { value -> value.isJsonNull }?.asJsonObject
-                        it.text("on_change") == "keep_first" && it.text("on_conflict") == "keep_both" &&
-                            (filter?.text("field") != "media_type" || "other" !in filter.strings("values"))
+                        filter?.text("field") != "media_type" || "other" !in filter.strings("values")
                     }
                     Card(Modifier.fillMaxWidth()) {
                         val summary = stringResource(if (authorized) R.string.export_authorized else R.string.export_draft)
@@ -294,6 +293,7 @@ private fun JsonObject.scopeLabel(context: Context): String {
         add(context.getString(if (flag("recursive")) R.string.export_nested else R.string.export_direct))
         if (!flag("skip_temp")) add(context.getString(R.string.export_include_temp))
         if (flag("recursive") && text("layout") == "flat") add(context.getString(R.string.export_flat))
+        if (text("on_conflict") == "skip") add(context.getString(R.string.export_skip))
         if (text("on_change") == "new_version") add(context.getString(R.string.export_new_version))
         for (value in strings("exclude_suffixes") + strings("exclude_contains")) add("− $value")
     }.joinToString(" · ")

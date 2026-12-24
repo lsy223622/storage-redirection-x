@@ -68,7 +68,7 @@ final class ExportFiles {
                         ? new JSONArray() : config.getJSONArray("allowed_real_paths"));
         JSONObject request = new JSONObject().put("document", doc).put("uid", uid)
                 .put("isolation", isolation).put("baseline", baseline);
-        return execute("inventory", request).getJSONArray("files");
+        return execute("delivery_inventory", request).getJSONArray("files");
     }
 
     Set<Long> writers(List<JSONObject> files) throws Exception {
@@ -142,9 +142,40 @@ final class ExportFiles {
         save(registry.state, data);
     }
 
+    // 仅检查物理目录中是否有同名项，不打开或改写已有目标。
+    static boolean occupied(String target) throws Exception {
+        int split = target.lastIndexOf('/');
+        String name = target.substring(split + 1);
+        FileDescriptor dir = openRelative("data/media/0/" + target.substring(0, split));
+        try {
+            Method number = FileDescriptor.class.getDeclaredMethod("getInt$");
+            number.setAccessible(true);
+            java.nio.file.Path folder = new File("/proc/self/fd/" + number.invoke(dir)).toPath();
+            try (java.nio.file.DirectoryStream<java.nio.file.Path> entries = java.nio.file.Files.newDirectoryStream(folder)) {
+                for (java.nio.file.Path entry : entries) {
+                    if (name.equalsIgnoreCase(entry.getFileName().toString())) return true;
+                }
+            }
+            return false;
+        } finally {
+            Os.close(dir);
+        }
+    }
+
     // 每一级都在已打开的父目录上解析，不跟随来源控制的链接。
     FileDescriptor open(JSONObject file) throws Exception {
         String path = "data/media/0/Android/data/" + registry.source + "/sdcard/" + file.getString("path");
+        FileDescriptor fd = openRelative(path);
+        try {
+            verify(fd, file);
+            return fd;
+        } catch (Exception e) {
+            Os.close(fd);
+            throw e;
+        }
+    }
+
+    private static FileDescriptor openRelative(String path) throws Exception {
         Method number = FileDescriptor.class.getDeclaredMethod("getInt$");
         number.setAccessible(true);
         FileDescriptor fd = Os.open("/", O_RDONLY | O_CLOEXEC, 0);
@@ -156,7 +187,6 @@ final class ExportFiles {
                 Os.close(fd);
                 fd = next;
             }
-            verify(fd, file);
             return fd;
         } catch (Exception e) {
             Os.close(fd);

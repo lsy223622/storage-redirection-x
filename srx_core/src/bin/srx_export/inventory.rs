@@ -99,9 +99,7 @@ pub fn inventory(
         .iter()
         .filter(|rule| rule.enabled)
     {
-        if !matches!(rule.on_change, Change::KeepFirst)
-            || !matches!(rule.on_conflict, Conflict::KeepBoth)
-            || matches!(&rule.filter, Some(Filter::MediaType{values}) if values.contains(&MediaType::Other))
+        if matches!(&rule.filter, Some(Filter::MediaType{values}) if values.contains(&MediaType::Other))
             || routes.conflict(&rule.source).is_some()
         {
             return Err("unsupported_delivery".into());
@@ -135,6 +133,17 @@ pub fn inventory(
                     },
                 );
                 if result["reason"] == "matched" && result["target_access"] == false {
+                    // 以实际命中的规则为准，同一路径可被多条规则扫描。
+                    let matched = doc
+                        .users
+                        .primary
+                        .export_rules
+                        .iter()
+                        .find(|rule| result["id"] == rule.id)
+                        .ok_or("missing_rule")?;
+                    file["rule"] = result["id"].clone();
+                    file["newVersion"] = json!(matches!(matched.on_change, Change::NewVersion));
+                    file["skip"] = json!(matches!(matched.on_conflict, Conflict::Skip));
                     file["target"] = result["target"].clone();
                     file["mime"] = json!(mime);
                     candidates.push(file);

@@ -24,7 +24,7 @@
     <string name="export_contains">排除名称片段，用逗号分隔</string>
     <string name="export_ext">扩展名，例如 jpg, png</string>
     <string name="export_new_version">源文件更新时另存新版</string>
-    <string name="export_skip">遇到同名文件时跳过</string>
+    <string name="export_skip">首次导出重名时跳过</string>
     <string name="export_enable">参与导出</string>
     <string name="export_name">规则名称</string>
     <string name="export_filtered">未命中，保留在隔离目录</string>
@@ -46,7 +46,7 @@
     <string name="export_draft">未授权</string>
     <string name="export_confirm">确认公开副本</string>
     <string name="export_risk">确认后仅复制新增文件，已有文件保持隔离。允许将以下规则命中的文件复制到公共存储。副本可能被其他应用读取，卸载后仍会保留。</string>
-    <string name="export_stage">请选择重名保留两份、源文件变更保留首份。媒体类型可选图片、视频或音频。</string>
+    <string name="export_stage">媒体类型可选图片、视频或音频。</string>
     <string name="export_conflict">请检查应用身份、隔离状态和路径冲突</string>
     <string name="export_reset">保存改动会撤销当前授权</string>
     <string name="export_remove">删除此规则？</string>

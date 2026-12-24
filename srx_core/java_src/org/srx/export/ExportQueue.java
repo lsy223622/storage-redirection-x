@@ -64,6 +64,7 @@ final class ExportQueue {
             queue = new JSONObject();
             ledger.put("queue", queue);
         }
+        JSONObject issued = ledger.getJSONObject("issued");
         Set<String> present = new HashSet<>();
         boolean changed = false;
         JSONObject ready = null;
@@ -74,13 +75,16 @@ final class ExportQueue {
             JSONObject file = inventory.getJSONObject(i);
             String path = file.getString("path");
             if (file.getLong("modified") <= ledger.getLong("enabled")
-                    || ledger.getJSONObject("baseline").has(file.getString("inode"))
-                    || ledger.getJSONObject("issued").has(path)) continue;
+                    || ledger.getJSONObject("baseline").has(file.getString("inode"))) continue;
+            JSONObject previous = issued.optJSONObject(path);
+            // 旧账本只有 URI，缺乏可复核的副本身份，继续保留首份。
+            if (issued.has(path) && previous == null) continue;
             present.add(path);
             String version = file.getString("version");
+            if (previous != null && version.equals(previous.getString("version"))) continue;
             // 已暂停的冲突及相同版本的无效文件不需要重复枚举来源进程的写句柄。
             JSONObject task = queue.optJSONObject(path);
-            if (task != null && (task.optBoolean("conflict") ||
+            if (task != null && (task.optBoolean("conflict") || task.optBoolean("skipped") ||
                     (task.optBoolean("invalid") && version.equals(task.getString("version"))))) continue;
             if (version.equals(observations.put(path, version))) stable.add(file);
         }
@@ -116,6 +120,18 @@ final class ExportQueue {
                     if (admitted >= 8) continue;
                     admitted++;
                     task = enqueue(files, file);
+                    JSONObject previous = issued.optJSONObject(path);
+                    if (previous != null && !task.optBoolean("invalid")) {
+                        boolean same = previous.getString("digest").equals(task.getString("digest"));
+                        if (!previous.getString("rule").equals(file.getString("rule"))) {
+                            task.put("conflict", true);
+                        } else if (same || !file.getBoolean("newVersion")) {
+                            previous.put("version", version).put("updated", !same);
+                            queue.remove(path);
+                            changed = true;
+                            continue;
+                        }
+                    }
                     queue.put(path, task);
                     changed = true;
                 }
@@ -124,9 +140,10 @@ final class ExportQueue {
                 defer(version, e);
                 continue;
             }
-            if (!task.optBoolean("invalid")
+            if (!task.optBoolean("invalid") && !task.optBoolean("conflict")
                     && task.getString("target").equals(file.getString("target"))) {
-                task.put("mime", file.getString("mime"));
+                task.put("mime", file.getString("mime")).put("rule", file.getString("rule"))
+                        .put("skip", file.getBoolean("skip") && !issued.has(path));
                 ExportService.Retry failure = retries.get(task.getString("task"));
                 if (failure == null) {
                     if (ready == null) ready = task;

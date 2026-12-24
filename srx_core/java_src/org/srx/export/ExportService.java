@@ -99,7 +99,7 @@ public final class ExportService {
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
                 DataInputStream in = new DataInputStream(socket.getInputStream());
                 socket.setFileDescriptorsForSend(new FileDescriptor[]{fd});
-                out.writeByte(4);
+                out.writeByte(6);
                 socket.setFileDescriptorsForSend(null);
                 out.writeUTF(file.getString("task"));
                 out.writeUTF(files.id);
@@ -107,8 +107,13 @@ public final class ExportService {
                 out.writeUTF(file.getString("target"));
                 out.writeUTF(file.getString("mime"));
                 out.writeUTF(file.optString("uri"));
+                String path = file.getString("path");
+                JSONObject issued = ledger.getJSONObject("issued");
+                JSONObject previous = issued.optJSONObject(path);
+                out.writeUTF(previous == null ? "" : previous.toString());
+                out.writeBoolean(file.getBoolean("skip"));
                 int status = in.readUnsignedByte();
-                if (status != 1) {
+                if (status != 1 && status != 4) {
                     file.put(status == 0 ? "invalid" : "conflict", true);
                     if (uid == peer(files)) files.persist(ledger);
                     return;
@@ -128,17 +133,32 @@ public final class ExportService {
                     out.writeByte(0);
                     throw e;
                 }
+                boolean skip = file.getBoolean("skip") && status == 1;
+                if (skip && ExportFiles.occupied(file.getString("target"))) {
+                    file.put("skipped", true);
+                    files.persist(ledger);
+                    out.writeByte(0);
+                    return;
+                }
                 // 先绑定唯一 URI，回执丢失时只允许复核同一份副本。
                 file.put("uri", uri);
                 files.persist(ledger);
                 if (uid != peer(files)) throw new SecurityException("revoked");
                 Os.close(files.open(file));
                 out.writeByte(1);
-                if (in.read() != 1) throw new IOException("unconfirmed");
+                int receipt = in.readUnsignedByte();
                 if (uid != peer(files)) throw new SecurityException("revoked");
-                String path = file.getString("path");
+                if (receipt != 1) {
+                    file.put(receipt == 3 ? "skipped" : "conflict", true);
+                    files.persist(ledger);
+                    return;
+                }
+                String name = in.readUTF();
+                if (uid != peer(files)) throw new SecurityException("revoked");
                 ledger.getJSONObject("queue").remove(path);
-                ledger.getJSONObject("issued").put(path, uri);
+                issued.put(path, new JSONObject().put("uri", uri).put("name", name)
+                        .put("version", file.getString("version")).put("digest", file.getString("digest"))
+                        .put("rule", file.getString("rule")));
                 files.persist(ledger);
             } finally {
                 Os.close(fd);
@@ -156,7 +176,7 @@ public final class ExportService {
         JSONObject queue = ledger.getJSONObject("queue");
         for (java.util.Iterator<String> it = queue.keys(); it.hasNext();) {
             JSONObject task = queue.getJSONObject(it.next());
-            if (!task.optBoolean("conflict") && !task.optBoolean("invalid")) live.add(task.getString("task"));
+            if (!task.optBoolean("conflict") && !task.optBoolean("invalid") && !task.optBoolean("skipped")) live.add(task.getString("task"));
         }
         for (File record : records) {
             String name = record.getName();

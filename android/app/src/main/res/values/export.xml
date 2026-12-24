@@ -24,7 +24,7 @@
     <string name="export_contains">Exclude name fragments, comma separated</string>
     <string name="export_ext">Extensions such as jpg, png</string>
     <string name="export_new_version">Save changes as new versions</string>
-    <string name="export_skip">Skip name conflicts</string>
+    <string name="export_skip">Skip name conflicts on first export</string>
     <string name="export_enable">Include in export</string>
     <string name="export_name">Rule name</string>
     <string name="export_filtered">No match. Stays isolated</string>
@@ -46,7 +46,7 @@
     <string name="export_draft">Not authorized</string>
     <string name="export_confirm">Confirm public copies</string>
     <string name="export_risk">Only new files will be copied. Existing files stay isolated. Allow matching files to be copied to shared storage. Other apps may read them and copies can survive uninstall.</string>
-    <string name="export_stage">Choose Keep both and Keep first. For media filters, select photos, video or audio.</string>
+    <string name="export_stage">For media filters, select photos, video or audio.</string>
     <string name="export_conflict">Check app identity, isolation and path conflicts</string>
     <string name="export_reset">Saving changes revokes current consent</string>
     <string name="export_remove">Delete this rule?</string>
