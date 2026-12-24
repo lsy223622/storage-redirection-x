@@ -77,6 +77,10 @@ final class ExportQueue {
                     || ledger.getJSONObject("issued").has(path)) continue;
             present.add(path);
             String version = file.getString("version");
+            // 已暂停的冲突及相同版本的无效文件不需要重复枚举来源进程的写句柄。
+            JSONObject task = queue.optJSONObject(path);
+            if (task != null && (task.optBoolean("conflict") ||
+                    (task.optBoolean("invalid") && version.equals(task.getString("version"))))) continue;
             if (version.equals(observations.put(path, version))) stable.add(file);
         }
         Set<Long> busy = files.writers(stable);
@@ -85,12 +89,7 @@ final class ExportQueue {
             String path = file.getString("path");
             String version = file.getString("version");
             JSONObject task = queue.optJSONObject(path);
-            if (task != null && task.optBoolean("conflict")) continue;
-            if (task != null && task.optBoolean("invalid")) {
-                if (version.equals(task.getString("version"))) continue;
-                task = null;
-            }
-            if (admitted >= 8) break;
+            if (task != null && task.optBoolean("invalid")) task = null;
             if (busy.contains(file.getLong("inode"))) {
                 observations.remove(path);
                 continue;
@@ -110,6 +109,7 @@ final class ExportQueue {
                     changed = true;
                     continue;
                 }
+                if (admitted >= 8) continue;
                 admitted++;
                 task = enqueue(files, file);
                 queue.put(path, task);
