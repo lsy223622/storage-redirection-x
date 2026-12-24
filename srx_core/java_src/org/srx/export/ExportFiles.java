@@ -199,9 +199,7 @@ final class ExportFiles {
     }
 
     void persist(JSONObject ledger) throws Exception {
-        byte[] data = ledger.toString().getBytes(StandardCharsets.UTF_8);
-        if (data.length > 1048576) throw new IOException("ledger_limit");
-        save(registry.state, data);
+        registry.saveLedger(ledger);
     }
 
     // 仅检查物理目录中是否有同名项，不打开或改写已有目标。

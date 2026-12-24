@@ -15,6 +15,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 
 final class ExportQueue {
+    private static final int MAX_READY = 32;
     private final Map<String, String> observations = new HashMap<>();
     private final Map<String, ExportService.Retry> retries = new HashMap<>();
     private final String boot;
@@ -119,6 +120,14 @@ final class ExportQueue {
             if (version.equals(observations.put(path, version))) stable.add(file);
         }
         Set<Long> busy = files.writers(stable);
+        // 只计算能交付的同版本任务，写入中、暂停或退避的项不能挡住其他来源文件。
+        int available = MAX_READY;
+        for (JSONObject file : stable) {
+            JSONObject task = queue.optJSONObject(file.getString("path"));
+            if (task != null && !busy.contains(file.getLong("inode"))
+                    && file.getString("version").equals(task.getString("version"))
+                    && !retries.containsKey(task.optString("task"))) available--;
+        }
         int admitted = 0;
         for (JSONObject file : stable) {
             String path = file.getString("path");
@@ -147,10 +156,12 @@ final class ExportQueue {
                         changed = true;
                         continue;
                     }
-                    if (admitted >= 8) continue;
+                    if (admitted >= 8 || available <= 0) continue;
                     admitted++;
+                    String initial = file.optString("initialDigest");
+                    file.remove("initialDigest");
                     task = enqueue(files, file);
-                    if (file.has("initialDigest") && file.getString("initialDigest").equals(task.optString("digest"))) {
+                    if (!initial.isEmpty() && initial.equals(task.optString("digest"))) {
                         queue.remove(path);
                         ledger.getJSONObject("baseline").getJSONObject(file.getString("inode"))
                                 .put("unchanged", version);
@@ -170,6 +181,7 @@ final class ExportQueue {
                         }
                     }
                     queue.put(path, task);
+                    if (!task.optBoolean("invalid") && !task.optBoolean("conflict")) available--;
                     changed = true;
                 }
                 retries.remove(version);

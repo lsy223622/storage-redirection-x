@@ -209,7 +209,7 @@ public final class ExportService {
         ApplicationInfo client = registry.info(registry.client).applicationInfo;
         if ((client.flags & ApplicationInfo.FLAG_STOPPED) != 0) return;
         ExportFiles files = new ExportFiles(registry, id);
-        JSONObject ledger = json(read(registry.state));
+        JSONObject ledger = registry.ledger();
         if (!id.equals(ledger.getString("id"))) return;
         if (!registry.boot.equals(ledger.getString("boot"))) {
             ledger.put("boot", registry.boot).put("ctime", registry.changeTime());

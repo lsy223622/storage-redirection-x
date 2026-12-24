@@ -8,6 +8,8 @@ import android.system.OsConstants;
 import android.system.StructStat;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
@@ -16,8 +18,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.UUID;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 public final class ExportRegistry {
+    private static final int MAX_FILE = 1024 * 1024;
+    private static final int MAX_LEDGER = 8 * MAX_FILE;
     static final File MODULE = new File("/data/adb/modules/storage.redirect.x");
     static final File STATE = new File(MODULE, "exports");
     final String client;
@@ -63,7 +69,7 @@ public final class ExportRegistry {
 
     static byte[] read(File file) throws Exception {
         StructStat st = Os.lstat(file.getPath());
-        if (!OsConstants.S_ISREG(st.st_mode) || st.st_size > 1048576 || st.st_nlink != 1) {
+        if (!OsConstants.S_ISREG(st.st_mode) || st.st_size > MAX_FILE || st.st_nlink != 1) {
             throw new IOException("invalid_file");
         }
         return Files.readAllBytes(file.toPath());
@@ -71,6 +77,35 @@ public final class ExportRegistry {
 
     static JSONObject json(byte[] data) throws Exception {
         return new JSONObject(new String(data, StandardCharsets.UTF_8));
+    }
+
+    JSONObject ledger() throws Exception {
+        byte[] data = read(state);
+        if (data.length < 2 || data[0] != 0x1f || data[1] != (byte) 0x8b) return json(data);
+        try (GZIPInputStream input = new GZIPInputStream(new ByteArrayInputStream(data))) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16384];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if (output.size() + count > MAX_LEDGER) throw new IOException("ledger_limit");
+                output.write(buffer, 0, count);
+            }
+            return json(output.toByteArray());
+        }
+    }
+
+    void saveLedger(JSONObject ledger) throws Exception {
+        byte[] data = ledger.toString().getBytes(StandardCharsets.UTF_8);
+        if (data.length > MAX_LEDGER) throw new IOException("ledger_limit");
+        if (data.length > MAX_FILE) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            try (GZIPOutputStream gzip = new GZIPOutputStream(output)) {
+                gzip.write(data);
+            }
+            if (output.size() > MAX_FILE) throw new IOException("ledger_limit");
+            data = output.toByteArray();
+        }
+        save(state, data);
     }
 
     @SuppressWarnings("deprecation")
@@ -177,7 +212,7 @@ public final class ExportRegistry {
                 || !MessageDigest.isEqual(grant, read(local)) || !snapshot().equals(data.getString("snapshot"))) {
             return false;
         }
-        JSONObject ledger = json(read(state));
+        JSONObject ledger = ledger();
         if (!ledger.has("boot") || !ledger.has("ctime")) return false;
         return id.equals(ledger.getString("id")) && (!boot.equals(ledger.getString("boot"))
                 || changeTime().equals(ledger.getString("ctime")));

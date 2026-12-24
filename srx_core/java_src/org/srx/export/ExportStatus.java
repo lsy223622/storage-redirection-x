@@ -69,7 +69,7 @@ final class ExportStatus {
 
     static JSONObject query(ExportRegistry registry, String id, boolean retry) throws Exception {
         if (!registry.valid(id)) throw new SecurityException("stale");
-        JSONObject ledger = json(read(registry.state));
+        JSONObject ledger = registry.ledger();
         if (!id.equals(ledger.getString("id"))) throw new SecurityException("stale");
         JSONObject issued = ledger.getJSONObject("issued");
         JSONObject queue = ledger.optJSONObject("queue");
