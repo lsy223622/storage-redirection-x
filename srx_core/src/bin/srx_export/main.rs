@@ -32,12 +32,16 @@ enum Request {
     Writers {
         uid: u32,
         files: Vec<(u64, u64, String)>,
+        provider: Option<u32>,
     },
     MountedInventory {
         document: Document,
         isolation: Isolation,
         uid: u32,
         baseline: bool,
+        provider: Option<u32>,
+        #[serde(default)]
+        publications: std::collections::HashMap<String, String>,
     },
     Preview {
         document: Document,
@@ -76,8 +80,12 @@ fn process(request: Request) -> Result<Value, String> {
             }
             Ok(json!({"authorized":false,"document":document}))
         }
-        Request::Writers { uid, files } => {
-            let busy = inventory::writers(uid, files).map_err(|e| e.to_string())?;
+        Request::Writers {
+            uid,
+            files,
+            provider,
+        } => {
+            let busy = inventory::writers(uid, files, provider).map_err(|e| e.to_string())?;
             Ok(json!({"busy":busy}))
         }
         Request::MountedInventory {
@@ -85,7 +93,9 @@ fn process(request: Request) -> Result<Value, String> {
             isolation,
             uid,
             baseline,
-        } => inventory::inventory(document, isolation, uid, baseline),
+            provider,
+            publications,
+        } => inventory::inventory(document, isolation, uid, baseline, provider, publications),
         Request::Preview {
             document,
             isolation,

@@ -159,7 +159,9 @@ public final class ExportRegistry {
         if (!UUID.fromString(id).toString().equals(data.getString("id"))
                 || !snapshot().equals(data.getString("snapshot"))) throw new SecurityException("stale");
         if (data.getInt("delivery") != 1) throw new SecurityException("confirmation");
-        new ExportFiles(this, id).baseline();
+        ExportFiles files = new ExportFiles(this, id);
+        files.baseline();
+        files.publications();
         if (!snapshot().equals(data.getString("snapshot"))) throw new SecurityException("changed");
         ExportStatus.clear(record);
         save(record, grant);
@@ -200,6 +202,7 @@ public final class ExportRegistry {
                 Files.deleteIfExists(registry.record.toPath());
                 Files.deleteIfExists(registry.state.toPath());
                 ExportStatus.clear(registry.record);
+                ExportProof.fetch(registry, null, 0);
                 break;
             default:
                 throw new IllegalArgumentException();

@@ -14,7 +14,7 @@ fn child(dir: &File, name: &str) -> io::Result<File> {
         .open(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()))
 }
 
-fn scan(root: &str, recursive: bool, uid: u32) -> io::Result<Vec<Value>> {
+fn scan(root: &str, recursive: bool, uid: u32, provider: Option<u32>) -> io::Result<Vec<Value>> {
     let mut dir = File::open("/")?;
     for part in root.split('/') {
         dir = match child(&dir, part) {
@@ -50,11 +50,19 @@ fn scan(root: &str, recursive: bool, uid: u32) -> io::Result<Vec<Value>> {
                     return Err(io::Error::other("directory_changed"));
                 }
                 stack.push((directory, format!("{path}/")));
-            } else if m.is_file() && m.nlink() == 1 && m.uid() == uid && m.size() > 0 {
-                files.push(json!({
+            } else if m.is_file()
+                && m.nlink() == 1
+                && (m.uid() == uid || Some(m.uid()) == provider)
+                && m.size() > 0
+            {
+                let mut file = json!({
                     "path":path, "inode":m.ino(), "modified":m.mtime()*1000+m.mtime_nsec()/1_000_000,
                     "version":format!("{}:{}:{}:{}:{}:{}:{}",m.dev(),m.ino(),m.size(),m.mtime(),m.mtime_nsec(),m.ctime(),m.ctime_nsec())
-                }));
+                });
+                if m.uid() != uid {
+                    file["provider"] = json!(m.uid());
+                }
+                files.push(file);
             }
         }
     }
@@ -84,11 +92,15 @@ pub fn inventory(
     config: Isolation,
     uid: u32,
     baseline: bool,
+    provider: Option<u32>,
+    publications: std::collections::HashMap<String, String>,
 ) -> Result<Value, String> {
     if unsafe { libc::geteuid() } != 0 || !config.enabled || config.package_name != doc.package_name
     {
         return Err("isolation_required".into());
     }
+    let provider =
+        provider.filter(|p| !baseline && (10000..20000).contains(p) && !publications.is_empty());
     let rules = doc.compile()?;
     let routes = Routes::new(config)?;
     if baseline {
@@ -112,8 +124,13 @@ pub fn inventory(
             "data/media/0/Android/data/{}/sdcard/{}",
             doc.package_name, rule.source
         );
-        for mut file in scan(&root, rule.recursive, uid).map_err(|e| e.to_string())? {
+        for mut file in scan(&root, rule.recursive, uid, provider).map_err(|e| e.to_string())? {
             let path = format!("{}/{}", rule.source, file["path"].as_str().ok_or("path")?);
+            if file.get("provider").is_some()
+                && publications.get(&path).map(String::as_str) != file["version"].as_str()
+            {
+                continue;
+            }
             if !seen.insert(path.clone()) {
                 continue;
             }
@@ -223,7 +240,11 @@ fn check_mounts(doc: &Document, routes: &Routes, uid: u32) -> io::Result<()> {
 }
 
 // 扫描后和发布许可前按进程视图复核同一文件，不跟随来源目录的符号链接。
-pub fn writers(uid: u32, files: Vec<(u64, u64, String)>) -> io::Result<Vec<u64>> {
+pub fn writers(
+    uid: u32,
+    files: Vec<(u64, u64, String)>,
+    provider: Option<u32>,
+) -> io::Result<Vec<u64>> {
     let mut busy = Vec::new();
     let identities: std::collections::HashSet<_> =
         files.iter().map(|(dev, ino, _)| [*dev, *ino]).collect();
@@ -242,27 +263,32 @@ pub fn writers(uid: u32, files: Vec<(u64, u64, String)>) -> io::Result<Vec<u64>>
                 return Err(io::Error::other("source_view"));
             }
         }
-        for fd in std::fs::read_dir(root.join("fd"))? {
-            let fd = fd?;
-            let meta = match std::fs::metadata(fd.path()) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
-            };
-            if !identities.contains(&[meta.dev(), meta.ino()]) {
-                continue;
-            }
-            let info = std::fs::read_to_string(root.join("fdinfo").join(fd.file_name()))?;
-            let flags = info
-                .lines()
-                .find_map(|line| line.strip_prefix("flags:"))
-                .and_then(|s| i32::from_str_radix(s.trim(), 8).ok())
-                .ok_or_else(|| io::Error::other("fd_flags"))?;
-            if flags & libc::O_ACCMODE != libc::O_RDONLY {
-                busy.push(meta.ino());
-            }
-        }
         Ok(())
     })?;
+    for owner in std::iter::once(uid).chain(provider) {
+        for_process(owner, |root| {
+            for fd in std::fs::read_dir(root.join("fd"))? {
+                let fd = fd?;
+                let meta = match std::fs::metadata(fd.path()) {
+                    Ok(meta) => meta,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
+                if !identities.contains(&[meta.dev(), meta.ino()]) {
+                    continue;
+                }
+                let info = std::fs::read_to_string(root.join("fdinfo").join(fd.file_name()))?;
+                let flags = info
+                    .lines()
+                    .find_map(|line| line.strip_prefix("flags:"))
+                    .and_then(|s| i32::from_str_radix(s.trim(), 8).ok())
+                    .ok_or_else(|| io::Error::other("fd_flags"))?;
+                if flags & libc::O_ACCMODE != libc::O_RDONLY {
+                    busy.push(meta.ino());
+                }
+            }
+            Ok(())
+        })?;
+    }
     Ok(busy)
 }

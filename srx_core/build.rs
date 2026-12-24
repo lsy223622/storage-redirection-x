@@ -228,9 +228,10 @@ fn compile_dex(java_src_dir: &Path, out_dir: &Path, dex_out: &Path) -> Result<()
         return Err(format!("expected {class_file:?} not produced"));
     }
 
-    let (export, monitor): (Vec<_>, Vec<_>) = collect_class_files(&classes_dir)?
+    let (mut export, monitor): (Vec<_>, Vec<_>) = collect_class_files(&classes_dir)?
         .into_iter()
         .partition(|path| path.starts_with(classes_dir.join("org/srx/export")));
+    export.push(classes_dir.join("org/srx/monitor/MonitorConnection.class"));
     write_dex(
         &d8,
         &android_jar,

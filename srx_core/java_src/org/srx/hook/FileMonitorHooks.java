@@ -227,6 +227,8 @@ public final class FileMonitorHooks extends Hooker {
 
   private Object bridge(Object[] args) throws Throwable {
     String methodName = (String) args[1];
+    if (MediaPublication.METHOD.equals(methodName))
+      return MediaPublication.exchange((Bundle) args[3]);
     if (!MonitorProtocol.ATTACH.equals(methodName)
         && !(MonitorProtocol.ATTACH + ".CONTROL").equals(methodName))
       return callBackup(args);
@@ -397,16 +399,21 @@ public final class FileMonitorHooks extends Hooker {
             && mode.indexOf('+') < 0 && mode.indexOf('t') < 0)) {
       return callBackup(args);
     }
+    MediaPublication opening;
     INSIDE_PROVIDER.set(true);
     try {
       for (String path : paths((Uri) args[1], null, 0)) {
         if (isReadOnly(path, uid))
           throw new java.io.FileNotFoundException("read-only: " + path);
       }
+      opening = MediaPublication.opening(provider, uid, (Uri) args[1]);
     } finally {
       INSIDE_PROVIDER.set(false);
     }
-    return callBackup(args);
+    Object result = callBackup(args);
+    if (opening != null && result instanceof ParcelFileDescriptor)
+      opening.opened();
+    return result;
   }
 
   private Object providerOperation(Object[] args) throws Throwable {
@@ -419,16 +426,23 @@ public final class FileMonitorHooks extends Hooker {
     // 插入只读目录无需拦截：代写的文件与父目录由原生 Hook 落到调用方沙盒
     if (isForeignMedia && kind.equals("media_update") && isReadOnlyMove(args, uid))
       return 0;
-    if (!isEnabled)
+    boolean observe = isEnabled;
+    boolean publish = isForeignMedia && MediaPublication.active(uid);
+    if (!observe && !publish)
       return callBackup(args);
     INSIDE_PROVIDER.set(true);
     try {
       Uri uri = (Uri) args[1];
       ContentValues values = (ContentValues) args[2];
       ArrayList<String> before = new ArrayList<>();
-      if (kind.endsWith("update"))
+      if (observe && kind.endsWith("update"))
         before = paths(uri, args, 3);
+      MediaPublication change = publish ? MediaPublication.begin(provider, uid, kind, uri, values) : null;
       Object result = callBackup(args);
+      if (change != null)
+        change.finish(result);
+      if (!observe)
+        return result;
       try {
         if (kind.endsWith("insert") && result instanceof Uri) {
           ArrayList<String> inserted = paths((Uri) result, null, 0);

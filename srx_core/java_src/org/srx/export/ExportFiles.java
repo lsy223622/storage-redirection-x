@@ -43,11 +43,23 @@ final class ExportFiles {
     final ExportRegistry registry;
     final String id;
     private final int uid;
+    private int provider;
+    private final JSONObject publications = new JSONObject();
 
     ExportFiles(ExportRegistry registry, String id) throws Exception {
         this.registry = registry;
         this.id = java.util.UUID.fromString(id).toString();
         uid = registry.info(registry.source).applicationInfo.uid;
+    }
+
+    void publications() throws Exception {
+        android.os.Bundle result = ExportProof.fetch(registry, id, uid);
+        if (result == null) return;
+        android.os.Bundle versions = result.getBundle("versions");
+        int owner = result.getInt("provider");
+        if (versions == null || owner < 10000 || owner >= 20000 || owner == uid) return;
+        provider = owner;
+        for (String path : versions.keySet()) publications.put(path, versions.getString(path));
     }
 
     JSONArray scan(boolean baseline) throws Exception {
@@ -68,6 +80,10 @@ final class ExportFiles {
                         ? new JSONArray() : config.getJSONArray("allowed_real_paths"));
         JSONObject request = new JSONObject().put("document", doc).put("uid", uid)
                 .put("isolation", isolation).put("baseline", baseline);
+        if (!baseline) {
+            publications();
+            request.put("provider", provider).put("publications", publications);
+        }
         return execute("mounted_inventory", request).getJSONArray("files");
     }
 
@@ -81,6 +97,7 @@ final class ExportFiles {
             identities.put(new JSONArray().put(device).put(file.getLong("inode")).put(file.getString("path")));
         }
         JSONObject request = new JSONObject().put("uid", uid).put("files", identities);
+        if (files.stream().anyMatch(file -> file.has("provider"))) request.put("provider", provider);
         JSONArray result = execute("writers", request).getJSONArray("busy");
         for (int i = 0; i < result.length(); i++) busy.add(result.getLong(i));
         return busy;
@@ -198,7 +215,9 @@ final class ExportFiles {
         StructStat s = Os.fstat(fd);
         String version = s.st_dev + ":" + s.st_ino + ":" + s.st_size + ":" + s.st_mtim.tv_sec
                 + ":" + s.st_mtim.tv_nsec + ":" + s.st_ctim.tv_sec + ":" + s.st_ctim.tv_nsec;
-        if (!S_ISREG(s.st_mode) || s.st_nlink != 1 || s.st_uid != uid || s.st_size <= 0
+        boolean published = provider > 0 && s.st_uid == provider && file.optInt("provider") == provider
+                && version.equals(publications.optString(file.getString("path")));
+        if (!S_ISREG(s.st_mode) || s.st_nlink != 1 || (s.st_uid != uid && !published) || s.st_size <= 0
                 || !version.equals(file.getString("version"))) throw new IOException("changed");
     }
 
