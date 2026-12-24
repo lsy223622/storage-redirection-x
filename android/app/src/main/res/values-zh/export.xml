@@ -81,4 +81,7 @@
     <string name="export_delivery_failed">文件交付失败</string>
     <string name="export_requested">已请求重试</string>
     <string name="export_backoff">稍后自动重试</string>
+    <string name="export_authorized_changes">已授权，含已有文件后续变更</string>
+    <string name="export_include_changes">已有文件内容变更时也导出整份文件</string>
+    <string name="export_changes_risk">将复制新增文件。对「另存新版」规则，确认时会读取匹配的已有文件以比对内容。以后即使只追加少量内容，也会将整份文件复制到公共存储。其他应用可能读取副本，卸载后仍会保留。</string>
 </resources>

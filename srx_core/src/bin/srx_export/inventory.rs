@@ -14,7 +14,33 @@ fn child(dir: &File, name: &str) -> io::Result<File> {
         .open(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()))
 }
 
-fn scan(root: &str, recursive: bool, uid: u32, provider: Option<u32>) -> io::Result<Vec<Value>> {
+// 不支持文件代次时沿用整段授权内排除原 inode 的策略。
+fn generation(parent: &File, name: &str, meta: &std::fs::Metadata) -> io::Result<Option<u32>> {
+    let node = child(parent, name)?;
+    let current = node.metadata()?;
+    if !current.is_file()
+        || current.dev() != meta.dev()
+        || current.ino() != meta.ino()
+        || current.uid() != meta.uid()
+        || current.nlink() != 1
+    {
+        return Err(io::Error::other("file_changed"));
+    }
+    let file = File::open(format!("/proc/self/fd/{}", node.as_raw_fd()))?;
+    let mut value: libc::c_long = 0;
+    if unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETVERSION, &mut value) } != 0 {
+        return Ok(None);
+    }
+    Ok(Some(value as u32))
+}
+
+fn scan(
+    root: &str,
+    recursive: bool,
+    uid: u32,
+    provider: Option<u32>,
+    tracked: Option<&std::collections::HashMap<u64, i64>>,
+) -> io::Result<Vec<Value>> {
     let mut dir = File::open("/")?;
     for part in root.split('/') {
         dir = match child(&dir, part) {
@@ -55,12 +81,22 @@ fn scan(root: &str, recursive: bool, uid: u32, provider: Option<u32>) -> io::Res
                 && (m.uid() == uid || Some(m.uid()) == provider)
                 && m.size() > 0
             {
+                let modified = m.mtime() * 1000 + m.mtime_nsec() / 1_000_000;
                 let mut file = json!({
-                    "path":path, "inode":m.ino(), "modified":m.mtime()*1000+m.mtime_nsec()/1_000_000,
+                    "path":path, "inode":m.ino(), "modified":modified,
                     "version":format!("{}:{}:{}:{}:{}:{}:{}",m.dev(),m.ino(),m.size(),m.mtime(),m.mtime_nsec(),m.ctime(),m.ctime_nsec())
                 });
                 if m.uid() != uid {
                     file["provider"] = json!(m.uid());
+                }
+                let tracked_file = tracked.is_none_or(|inodes| {
+                    inodes.get(&m.ino()).is_some_and(|since| modified > *since)
+                });
+                if m.uid() == uid
+                    && tracked_file
+                    && let Some(value) = generation(&parent, &name, &m)?
+                {
+                    file["generation"] = json!(value);
                 }
                 files.push(file);
             }
@@ -91,7 +127,7 @@ pub fn inventory(
     doc: Document,
     config: Isolation,
     uid: u32,
-    baseline: bool,
+    tracked: Option<std::collections::HashMap<u64, i64>>,
     provider: Option<u32>,
     publications: std::collections::HashMap<String, String>,
 ) -> Result<Value, String> {
@@ -99,6 +135,7 @@ pub fn inventory(
     {
         return Err("isolation_required".into());
     }
+    let baseline = tracked.is_none();
     let provider =
         provider.filter(|p| !baseline && (10000..20000).contains(p) && !publications.is_empty());
     let rules = doc.compile()?;
@@ -124,7 +161,9 @@ pub fn inventory(
             "data/media/0/Android/data/{}/sdcard/{}",
             doc.package_name, rule.source
         );
-        for mut file in scan(&root, rule.recursive, uid, provider).map_err(|e| e.to_string())? {
+        for mut file in scan(&root, rule.recursive, uid, provider, tracked.as_ref())
+            .map_err(|e| e.to_string())?
+        {
             let path = format!("{}/{}", rule.source, file["path"].as_str().ok_or("path")?);
             if file.get("provider").is_some()
                 && publications.get(&path).map(String::as_str) != file["version"].as_str()
@@ -136,10 +175,6 @@ pub fn inventory(
             }
             if seen.len() > 4096 {
                 return Err("inventory_limit".into());
-            }
-            if baseline {
-                candidates.push(json!({"inode": file["inode"]}));
-                continue;
             }
             file["path"] = json!(path);
             if valid_path(&path) {
@@ -168,7 +203,11 @@ pub fn inventory(
                     file["target"] = result["target"].clone();
                     file["mime"] = json!(mime);
                     candidates.push(file);
+                    continue;
                 }
+            }
+            if baseline {
+                candidates.push(json!({"inode":file["inode"],"generation":file["generation"]}));
             }
         }
     }

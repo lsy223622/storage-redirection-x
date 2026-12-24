@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -220,8 +222,11 @@ internal fun ExportPage(
                         filter?.text("field") != "media_type" || "other" !in filter.strings("values")
                     }
                     Card(Modifier.fillMaxWidth()) {
-                        val summary = stringResource(if (authorized) R.string.export_authorized else R.string.export_draft)
-                        val risk = stringResource(R.string.export_risk)
+                        val summary = stringResource(when {
+                            !authorized -> R.string.export_draft
+                            status?.includeChanges == true -> R.string.export_authorized_changes
+                            else -> R.string.export_authorized
+                        })
                         BasicComponent(
                             title = stringResource(R.string.export_authorization),
                             summary = summary,
@@ -238,9 +243,10 @@ internal fun ExportPage(
                                             val details = enabled.joinToString("\n\n") {
                                                 it.route() + "\n" + it.scopeLabel(context)
                                             }
-                                            confirmation = Confirmation(R.string.export_confirm, "$risk\n\n$details") {
+                                            val canIncludeChanges = enabled.any { it.text("on_change") == "new_version" }
+                                            confirmation = Confirmation(R.string.export_confirm, details, canIncludeChanges) { includeChanges ->
                                                 perform(R.string.export_conflict) {
-                                                    consent.authorize(packageName, current, config, expected)
+                                                    consent.authorize(packageName, current, config, expected, includeChanges)
                                                     refresh(current)
                                                 }
                                             }
@@ -290,13 +296,25 @@ internal fun ExportPage(
     confirmation?.let { prompt ->
         WindowDialog(show = true, title = stringResource(prompt.title),
             onDismissRequest = { confirmation = null }) {
-            Text(prompt.message, Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(bottom = 16.dp))
+            var includeChanges by remember(prompt) { mutableStateOf(false) }
+            val message = if (prompt.title == R.string.export_confirm) {
+                val risk = stringResource(if (includeChanges) R.string.export_changes_risk else R.string.export_risk)
+                "$risk\n\n" + prompt.message
+            } else prompt.message
+            Text(message, Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(bottom = 16.dp))
+            if (prompt.canIncludeChanges) {
+                Row(Modifier.fillMaxWidth().clickable { includeChanges = !includeChanges }.padding(bottom = 16.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(state = ToggleableState(includeChanges), onClick = null)
+                    Text(stringResource(R.string.export_include_changes), Modifier.padding(start = 12.dp))
+                }
+            }
             Row {
                 TextButton(text = stringResource(R.string.common_cancel), modifier = Modifier.weight(1f),
                     onClick = { confirmation = null })
                 TextButton(text = stringResource(R.string.common_ok), modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.textButtonColorsPrimary(),
-                    onClick = { confirmation = null; prompt.accept() })
+                    onClick = { confirmation = null; prompt.accept(includeChanges) })
             }
         }
     }
@@ -308,7 +326,12 @@ internal fun ExportPage(
     }
 }
 
-private class Confirmation(val title: Int, val message: String, val accept: () -> Unit)
+private class Confirmation(
+    val title: Int,
+    val message: String,
+    val canIncludeChanges: Boolean = false,
+    val accept: (Boolean) -> Unit,
+)
 
 private fun JsonObject.scopeLabel(context: Context): String {
     val filter = get("match").takeUnless { it.isJsonNull }?.asJsonObject

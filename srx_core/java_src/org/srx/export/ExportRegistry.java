@@ -160,7 +160,7 @@ public final class ExportRegistry {
                 || !snapshot().equals(data.getString("snapshot"))) throw new SecurityException("stale");
         if (data.getInt("delivery") != 1) throw new SecurityException("confirmation");
         ExportFiles files = new ExportFiles(this, id);
-        files.baseline();
+        files.baseline(data.optBoolean("includeChanges"));
         files.publications();
         if (!snapshot().equals(data.getString("snapshot"))) throw new SecurityException("changed");
         ExportStatus.clear(record);

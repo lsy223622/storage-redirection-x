@@ -62,7 +62,7 @@ final class ExportFiles {
         for (String path : versions.keySet()) publications.put(path, versions.getString(path));
     }
 
-    JSONArray scan(boolean baseline) throws Exception {
+    JSONArray scan(JSONObject ledger) throws Exception {
         JSONObject doc = json(read(registry.draft));
         JSONObject config = json(read(registry.config)).getJSONObject("users").getJSONObject("0");
         JSONObject paths = config.optJSONObject("path_mappings");
@@ -79,12 +79,20 @@ final class ExportFiles {
                 .put("allowed_real_paths", config.opt("allowed_real_paths") == null
                         ? new JSONArray() : config.getJSONArray("allowed_real_paths"));
         JSONObject request = new JSONObject().put("document", doc).put("uid", uid)
-                .put("isolation", isolation).put("baseline", baseline);
-        if (!baseline) {
+                .put("isolation", isolation);
+        if (ledger != null) {
+            JSONObject baseline = ledger.getJSONObject("baseline");
+            JSONObject tracked = new JSONObject();
+            for (Iterator<String> it = baseline.keys(); it.hasNext();) {
+                String inode = it.next();
+                JSONObject entry = baseline.optJSONObject(inode);
+                if (entry != null && !entry.isNull("generation")) tracked.put(inode, ledger.getLong("enabled"));
+            }
+            request.put("tracked", tracked);
             publications();
             request.put("provider", provider).put("publications", publications);
         }
-        return execute("mounted_inventory", request).getJSONArray("files");
+        return execute("versioned_inventory", request).getJSONArray("files");
     }
 
     Set<Long> writers(List<JSONObject> files) throws Exception {
@@ -140,14 +148,27 @@ final class ExportFiles {
         }
     }
 
-    void baseline() throws Exception {
+    void baseline(boolean includeChanges) throws Exception {
         String ctime = registry.changeTime();
         long enabled = System.currentTimeMillis();
-        JSONArray files = scan(true);
+        JSONArray files = scan(null);
         JSONObject previous = new JSONObject();
+        List<JSONObject> history = new java.util.ArrayList<>();
         for (int i = 0; i < files.length(); i++) {
-            previous.put(files.getJSONObject(i).getString("inode"), true);
+            JSONObject file = files.getJSONObject(i);
+            JSONObject entry = new JSONObject().put("generation", file.opt("generation"));
+            previous.put(file.getString("inode"), entry);
+            if (includeChanges && file.optBoolean("newVersion")) history.add(file);
         }
+        Set<Long> busy = writers(history);
+        for (JSONObject file : history) {
+            if (busy.contains(file.getLong("inode"))) continue;
+            String hash = ExportQueue.digest(this, file);
+            if (hash == null) continue;
+            previous.getJSONObject(file.getString("inode")).put("digest", hash)
+                    .put("path", file.getString("path")).put("rule", file.getString("rule"));
+        }
+        for (Long inode : writers(history)) previous.getJSONObject(inode.toString()).remove("digest");
         persist(new JSONObject().put("id", id).put("baseline", previous)
                 .put("boot", registry.boot).put("ctime", ctime)
                 .put("enabled", enabled).put("issued", new JSONObject()));

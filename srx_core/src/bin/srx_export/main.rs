@@ -34,11 +34,11 @@ enum Request {
         files: Vec<(u64, u64, String)>,
         provider: Option<u32>,
     },
-    MountedInventory {
+    VersionedInventory {
         document: Document,
         isolation: Isolation,
         uid: u32,
-        baseline: bool,
+        tracked: Option<std::collections::HashMap<u64, i64>>,
         provider: Option<u32>,
         #[serde(default)]
         publications: std::collections::HashMap<String, String>,
@@ -88,14 +88,14 @@ fn process(request: Request) -> Result<Value, String> {
             let busy = inventory::writers(uid, files, provider).map_err(|e| e.to_string())?;
             Ok(json!({"busy":busy}))
         }
-        Request::MountedInventory {
+        Request::VersionedInventory {
             document,
             isolation,
             uid,
-            baseline,
+            tracked,
             provider,
             publications,
-        } => inventory::inventory(document, isolation, uid, baseline, provider, publications),
+        } => inventory::inventory(document, isolation, uid, tracked, provider, publications),
         Request::Preview {
             document,
             isolation,

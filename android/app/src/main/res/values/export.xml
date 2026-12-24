@@ -81,4 +81,7 @@
     <string name="export_delivery_failed">Could not deliver files</string>
     <string name="export_requested">Retry requested</string>
     <string name="export_backoff">Will retry automatically</string>
+    <string name="export_authorized_changes">Authorized, including changes to existing files</string>
+    <string name="export_include_changes">Export the entire existing file when its contents change</string>
+    <string name="export_changes_risk">New files will be copied. For rules that save new versions, matching existing files will be read to compare contents. Even a small addition can make the entire file public. Other apps may read copies and copies can survive uninstall.</string>
 </resources>

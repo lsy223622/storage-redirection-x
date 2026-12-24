@@ -108,7 +108,13 @@ class ExportAuthorization(context: Context) {
     suspend fun prepare(name: String, document: JsonObject, config: RedirectConfig): Approval =
         withContext(Dispatchers.IO) { binding(name, document, config) }
 
-    suspend fun authorize(name: String, document: JsonObject, config: RedirectConfig, expected: Approval) =
+    suspend fun authorize(
+        name: String,
+        document: JsonObject,
+        config: RedirectConfig,
+        expected: Approval,
+        includeChanges: Boolean,
+    ) =
         withContext(Dispatchers.IO) {
             lock.withLock {
                 val file = grant(name)
@@ -118,6 +124,7 @@ class ExportAuthorization(context: Context) {
                 val data = JsonObject().apply {
                     addProperty("id", id)
                     addProperty("delivery", 1)
+                    addProperty("includeChanges", includeChanges)
                     addProperty("snapshot", expected.snapshot)
                     addProperty("binding", expected.binding)
                 }
@@ -168,6 +175,7 @@ class ExportAuthorization(context: Context) {
         val invalid: Int,
         val failure: String,
         val requested: Boolean,
+        val includeChanges: Boolean,
     )
 
     suspend fun status(name: String) = query(name, "status")
@@ -182,6 +190,7 @@ class ExportAuthorization(context: Context) {
                 result["running"].asBoolean, result["issued"].asInt, result["pending"].asInt,
                 result["updated"].asInt, result["conflict"].asInt, result["skipped"].asInt,
                 result["invalid"].asInt, result["failure"].asString, result["requested"].asBoolean,
+                data["includeChanges"]?.asBoolean == true,
             )
         }
     }

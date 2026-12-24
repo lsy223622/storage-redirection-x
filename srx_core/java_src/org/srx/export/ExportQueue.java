@@ -40,7 +40,7 @@ final class ExportQueue {
         this.boot = boot;
     }
 
-    private static String digest(ExportFiles files, JSONObject file) throws Exception {
+    static String digest(ExportFiles files, JSONObject file) throws Exception {
         FileDescriptor fd = files.open(file);
         try {
             byte[] hash = ExportFiles.hash(fd, file);
@@ -69,8 +69,24 @@ final class ExportQueue {
         return task.getString("digest").equals(digest(files, file));
     }
 
+    // 旧基线没有代次和明确同意，无法证明是新文件时继续隔离。
+    private static boolean eligible(JSONObject baseline, JSONObject file) throws Exception {
+        String inode = file.getString("inode");
+        if (!baseline.has(inode)) return true;
+        JSONObject entry = baseline.optJSONObject(inode);
+        if (entry == null) return false;
+        if (!entry.isNull("generation") && !file.isNull("generation")
+                && entry.getLong("generation") != file.getLong("generation")) return true;
+        if (!entry.has("digest") || !file.getBoolean("newVersion")
+                || !file.getString("path").equals(entry.getString("path"))
+                || !file.getString("rule").equals(entry.getString("rule"))) return false;
+        if (file.getString("version").equals(entry.optString("unchanged"))) return false;
+        file.put("initialDigest", entry.getString("digest"));
+        return true;
+    }
+
     JSONObject next(ExportFiles files, JSONObject ledger) throws Exception {
-        JSONArray inventory = files.scan(false);
+        JSONArray inventory = files.scan(ledger);
         JSONObject queue = ledger.optJSONObject("queue");
         if (queue == null) {
             queue = new JSONObject();
@@ -87,7 +103,7 @@ final class ExportQueue {
             JSONObject file = inventory.getJSONObject(i);
             String path = file.getString("path");
             if (file.getLong("modified") <= ledger.getLong("enabled")
-                    || ledger.getJSONObject("baseline").has(file.getString("inode"))) continue;
+                    || !eligible(ledger.getJSONObject("baseline"), file)) continue;
             JSONObject previous = issued.optJSONObject(path);
             // 旧账本只有 URI，缺乏可复核的副本身份，继续保留首份。
             if (issued.has(path) && previous == null) continue;
@@ -132,6 +148,13 @@ final class ExportQueue {
                     if (admitted >= 8) continue;
                     admitted++;
                     task = enqueue(files, file);
+                    if (file.has("initialDigest") && file.getString("initialDigest").equals(task.optString("digest"))) {
+                        queue.remove(path);
+                        ledger.getJSONObject("baseline").getJSONObject(file.getString("inode"))
+                                .put("unchanged", version);
+                        changed = true;
+                        continue;
+                    }
                     JSONObject previous = issued.optJSONObject(path);
                     if (previous != null && !task.optBoolean("invalid")) {
                         boolean same = previous.getString("digest").equals(task.getString("digest"));
