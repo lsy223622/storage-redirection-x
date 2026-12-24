@@ -20,6 +20,18 @@ final class ExportQueue {
     private final String boot;
     private boolean lastWasRetry;
 
+    void completed(String task) {
+        retries.remove(task);
+    }
+
+    void retryNow() {
+        for (ExportService.Retry retry : retries.values()) retry.until = 0;
+    }
+
+    String failure() {
+        return retries.isEmpty() ? "" : retries.values().iterator().next().reason;
+    }
+
     void defer(String task, Exception error) {
         retries.computeIfAbsent(task, key -> new ExportService.Retry()).fail(error);
     }

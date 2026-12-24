@@ -32,6 +32,7 @@ public final class ExportService {
     static final class Retry {
         private long delay = 5000;
         long until;
+        String reason;
 
         boolean waiting() {
             return SystemClock.elapsedRealtime() < until;
@@ -39,6 +40,9 @@ public final class ExportService {
 
         void fail(Exception e) {
             if (delay == 5000) Log.w(TAG, "delivery paused", e);
+            reason = e instanceof java.util.concurrent.TimeoutException ? "read"
+                    : "notice_timeout".equals(e.getMessage()) || "notice_failed".equals(e.getMessage())
+                    ? "notice" : "delivery";
             delay = Math.min(delay * 2, 120000);
             until = SystemClock.elapsedRealtime() + delay;
         }
@@ -196,8 +200,7 @@ public final class ExportService {
         }
     }
 
-    private void check(ExportRegistry registry, Set<String> active) throws Exception {
-        String id = json(read(registry.record)).getString("id");
+    private void check(ExportRegistry registry, String id, Set<String> active) throws Exception {
         active.add(id);
         if (!registry.valid(id)) {
             queues.remove(id);
@@ -226,6 +229,7 @@ public final class ExportService {
         String task = ready.getString("task");
         try {
             deliver(files, ready, ledger);
+            queue.completed(task);
         } catch (Exception e) {
             queue.defer(task, e);
         }
@@ -243,12 +247,23 @@ public final class ExportService {
                     if (!name.endsWith(".json")) continue;
                     recordsSeen.add(file);
                     Retry retry = retries.get(file);
-                    if (retry != null && retry.waiting()) continue;
+                    String id = null;
                     try {
-                        check(new ExportRegistry(client, name.substring(0, name.length() - 5)), active);
+                        boolean requested = ExportStatus.requested(file);
+                        if (!requested && retry != null && retry.waiting()) continue;
+                        id = json(read(file)).getString("id");
+                        if (requested && ExportStatus.consume(file, id)) {
+                            ExportQueue queue = queues.get(id);
+                            if (queue != null) queue.retryNow();
+                        } else if (retry != null && retry.waiting()) continue;
+                        check(new ExportRegistry(client, name.substring(0, name.length() - 5)), id, active);
+                        ExportQueue queue = queues.get(id);
+                        ExportStatus.report(file, id, queue == null ? "" : queue.failure());
                         retries.remove(file);
                     } catch (Exception e) {
-                        retries.computeIfAbsent(file, key -> new Retry()).fail(e);
+                        Retry failed = retries.computeIfAbsent(file, key -> new Retry());
+                        failed.fail(e);
+                        if (id != null) ExportStatus.report(file, id, "notice".equals(failed.reason) ? "notice" : "scan");
                     }
                 }
             }
@@ -263,7 +278,10 @@ public final class ExportService {
         Os.umask(0077);
         try (RandomAccessFile lock = new RandomAccessFile(new File(MODULE, ".export.lock"), "rw");
              FileLock lease = lock.getChannel().tryLock()) {
-            if (lease != null) new ExportService().run();
+            if (lease == null) return;
+            lock.setLength(0);
+            lock.writeBytes(Integer.toString(Os.getpid()));
+            new ExportService().run();
         }
     }
 }

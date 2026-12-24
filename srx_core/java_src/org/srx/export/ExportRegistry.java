@@ -161,6 +161,7 @@ public final class ExportRegistry {
         if (data.getInt("delivery") != 1) throw new SecurityException("confirmation");
         new ExportFiles(this, id).baseline();
         if (!snapshot().equals(data.getString("snapshot"))) throw new SecurityException("changed");
+        ExportStatus.clear(record);
         save(record, grant);
     }
 
@@ -188,12 +189,17 @@ public final class ExportRegistry {
             case "register":
                 registry.register(args[3]);
                 break;
+            case "status":
+            case "retry":
+                System.out.println(ExportStatus.query(registry, args[3], args[0].equals("retry")));
+                return;
             case "check":
                 System.out.println(registry.valid(args[3]));
                 return;
             case "revoke":
                 Files.deleteIfExists(registry.record.toPath());
                 Files.deleteIfExists(registry.state.toPath());
+                ExportStatus.clear(registry.record);
                 break;
             default:
                 throw new IllegalArgumentException();

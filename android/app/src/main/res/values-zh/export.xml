@@ -66,4 +66,19 @@
     <string name="export_direct">仅当前目录</string>
     <string name="export_include_temp">包含临时文件</string>
     <string name="export_more">更多</string>
+    <string name="export_running">导出服务运行中</string>
+    <string name="export_stopped">导出服务未运行</string>
+    <string name="export_unavailable">暂时无法获取状态</string>
+    <string name="export_refresh">刷新</string>
+    <string name="export_counts">已交付来源 %1$d · 排队中 %2$d</string>
+    <string name="export_updated_count">来源变更后保留首份 %1$d</string>
+    <string name="export_skipped_count">重名跳过 %1$d</string>
+    <string name="export_invalid_count">内容校验未通过 %1$d</string>
+    <string name="export_conflict_count">冲突暂停 %1$d</string>
+    <string name="export_notice_failed">未能唤醒应用</string>
+    <string name="export_read_failed">读取来源超时</string>
+    <string name="export_scan_failed">扫描或核对文件失败</string>
+    <string name="export_delivery_failed">文件交付失败</string>
+    <string name="export_requested">已请求重试</string>
+    <string name="export_backoff">稍后自动重试</string>
 </resources>

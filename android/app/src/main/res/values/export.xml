@@ -66,4 +66,19 @@
     <string name="export_direct">Direct files only</string>
     <string name="export_include_temp">Include temporary files</string>
     <string name="export_more">More</string>
+    <string name="export_running">Export service running</string>
+    <string name="export_stopped">Export service stopped</string>
+    <string name="export_unavailable">Status unavailable</string>
+    <string name="export_refresh">Refresh</string>
+    <string name="export_counts">Source paths delivered %1$d · Queued %2$d</string>
+    <string name="export_updated_count">Kept first copy after changes %1$d</string>
+    <string name="export_skipped_count">Skipped duplicate names %1$d</string>
+    <string name="export_invalid_count">Failed content checks %1$d</string>
+    <string name="export_conflict_count">Paused due to conflicts %1$d</string>
+    <string name="export_notice_failed">Could not reach the app</string>
+    <string name="export_read_failed">Source read timed out</string>
+    <string name="export_scan_failed">Could not scan or reconcile files</string>
+    <string name="export_delivery_failed">Could not deliver files</string>
+    <string name="export_requested">Retry requested</string>
+    <string name="export_backoff">Will retry automatically</string>
 </resources>

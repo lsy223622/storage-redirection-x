@@ -158,6 +158,34 @@ class ExportAuthorization(context: Context) {
             }
         }
 
+    data class Status(
+        val running: Boolean,
+        val issued: Int,
+        val pending: Int,
+        val updated: Int,
+        val conflict: Int,
+        val skipped: Int,
+        val invalid: Int,
+        val failure: String,
+        val requested: Boolean,
+    )
+
+    suspend fun status(name: String) = query(name, "status")
+
+    suspend fun retry(name: String) = query(name, "retry")
+
+    private suspend fun query(name: String, action: String) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val data = JsonParser.parseString(grant(name).readFully().decodeToString()).asJsonObject
+            val result = JsonParser.parseString(module(action, name, data["id"].asString)).asJsonObject
+            Status(
+                result["running"].asBoolean, result["issued"].asInt, result["pending"].asInt,
+                result["updated"].asInt, result["conflict"].asInt, result["skipped"].asInt,
+                result["invalid"].asInt, result["failure"].asString, result["requested"].asBoolean,
+            )
+        }
+    }
+
     suspend fun revoke(name: String) = withContext(Dispatchers.IO) {
         lock.withLock { remove(name) }
     }

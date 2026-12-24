@@ -68,6 +68,7 @@ internal fun ExportPage(
     val scope = rememberCoroutineScope()
     val editor = rememberPageStack<String>()
     var doc by remember { mutableStateOf<JsonObject?>(null) }
+    var status by remember(packageName) { mutableStateOf<ExportAuthorization.Status?>(null) }
     var authorized by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Int?>(null) }
@@ -95,10 +96,16 @@ internal fun ExportPage(
         }
     }
 
+    suspend fun refresh(current: JsonObject) {
+        status = null
+        authorized = consent.isAuthorized(packageName, current, config)
+        if (authorized) status = consent.status(packageName)
+    }
+
     fun reload() = perform {
         val loaded = repo.loadDraft(packageName) ?: document(packageName, emptyList())
         doc = loaded
-        authorized = consent.isAuthorized(packageName, loaded, config)
+        refresh(loaded)
     }
     LaunchedEffect(Unit) { ready() }
     LifecycleResumeEffect(config) {
@@ -234,7 +241,7 @@ internal fun ExportPage(
                                             confirmation = Confirmation(R.string.export_confirm, "$risk\n\n$details") {
                                                 perform(R.string.export_conflict) {
                                                     consent.authorize(packageName, current, config, expected)
-                                                    authorized = consent.isAuthorized(packageName, current, config)
+                                                    refresh(current)
                                                 }
                                             }
                                         }
@@ -242,6 +249,36 @@ internal fun ExportPage(
                                 )
                             },
                         )
+                        if (authorized) {
+                            val snapshot = status
+                            BasicComponent(
+                                title = stringResource(when (snapshot?.running) {
+                                    true -> R.string.export_running
+                                    false -> R.string.export_stopped
+                                    null -> R.string.export_unavailable
+                                }),
+                                summary = snapshot?.summary(context),
+                                endActions = {
+                                    TextButton(text = stringResource(R.string.export_refresh), enabled = !busy,
+                                        onClick = { perform { refresh(current) } })
+                                },
+                            )
+                            if (snapshot?.running == true && snapshot.failure.isNotEmpty()) {
+                                BasicComponent(
+                                    title = stringResource(when (snapshot.failure) {
+                                        "notice" -> R.string.export_notice_failed
+                                        "read" -> R.string.export_read_failed
+                                        "scan" -> R.string.export_scan_failed
+                                        else -> R.string.export_delivery_failed
+                                    }),
+                                    summary = stringResource(if (snapshot.requested) R.string.export_requested else R.string.export_backoff),
+                                    endActions = {
+                                        TextButton(text = stringResource(R.string.common_retry), enabled = !busy && !snapshot.requested,
+                                            onClick = { perform { status = consent.retry(packageName) } })
+                                    },
+                                )
+                            }
+                        }
                     }
                     if (!canDeliver) Text(stringResource(R.string.export_stage), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     if (authorized) Text(stringResource(R.string.export_reset), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -362,3 +399,11 @@ private fun CloudOptions(
         RuleEmptyRow(stringResource(R.string.export_none))
     }
 }
+
+private fun ExportAuthorization.Status.summary(context: Context): String = buildList {
+    add(context.getString(R.string.export_counts, issued, pending))
+    if (updated > 0) add(context.getString(R.string.export_updated_count, updated))
+    if (skipped > 0) add(context.getString(R.string.export_skipped_count, skipped))
+    if (invalid > 0) add(context.getString(R.string.export_invalid_count, invalid))
+    if (conflict > 0) add(context.getString(R.string.export_conflict_count, conflict))
+}.joinToString("\n")
