@@ -206,10 +206,10 @@ final class ExportFiles {
         });
     }
 
-    boolean reconcileHistory(JSONObject ledger, JSONArray inventory) throws Exception {
+    boolean reconcileHistory(ExportHistory history, JSONObject ledger, JSONArray inventory) throws Exception {
         return withStateLock(() -> {
             registry.requireGrant(id);
-            return ExportHistory.reconcile(registry, ledger, inventory);
+            return history.reconcile(registry, ledger, inventory);
         });
     }
 

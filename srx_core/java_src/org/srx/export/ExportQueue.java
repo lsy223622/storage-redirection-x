@@ -16,6 +16,7 @@ import java.util.concurrent.TimeoutException;
 
 final class ExportQueue {
     private static final int MAX_READY = 32;
+    private final ExportHistory history = new ExportHistory();
     private final Map<String, String> observations = new HashMap<>();
     private final Map<String, ExportService.Retry> retries = new HashMap<>();
     private final String boot;
@@ -97,7 +98,7 @@ final class ExportQueue {
         }
         JSONObject issued = ledger.getJSONObject("issued");
         Set<String> present = new HashSet<>();
-        boolean changed = files.reconcileHistory(ledger, inventory);
+        boolean changed = files.reconcileHistory(history, ledger, inventory);
         JSONObject ready = null;
         JSONObject retry = null;
         long earliest = Long.MAX_VALUE;
