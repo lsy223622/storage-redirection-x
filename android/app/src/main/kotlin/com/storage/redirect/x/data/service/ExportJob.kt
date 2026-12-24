@@ -27,6 +27,7 @@ import com.storage.redirect.x.data.repository.ExportAuthorization
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.FileDescriptor
@@ -54,16 +55,27 @@ class ExportNotice : BroadcastReceiver() {
 }
 
 class ExportJob : JobService() {
+    private companion object {
+        val receiving = AtomicBoolean()
+    }
+
     private var worker: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
         val token = params.extras.getString("token") ?: return false
         worker = CoroutineScope(Dispatchers.IO).launch {
+            // JobScheduler 的取消可能先于阻塞写入返回，避免重试同时打开同一待发布行。
+            if (!receiving.compareAndSet(false, true)) {
+                jobFinished(params, false)
+                return@launch
+            }
             try {
                 receive(token)
             } catch (e: Exception) {
                 coroutineContext.ensureActive()
                 Log.w("SRXExport", "delivery interrupted", e)
+            } finally {
+                receiving.set(false)
             }
             jobFinished(params, false)
         }

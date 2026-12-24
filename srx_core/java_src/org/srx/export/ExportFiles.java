@@ -1,6 +1,7 @@
 package org.srx.export;
 
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.system.Os;
 import android.system.StructStat;
 import org.json.JSONArray;
@@ -21,6 +22,13 @@ import java.util.List;
 import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static android.system.OsConstants.*;
 import static org.srx.export.ExportRegistry.*;
@@ -28,6 +36,10 @@ import static org.srx.export.ExportRegistry.*;
 final class ExportFiles {
     private static final int MAX_RESPONSE = 8 * 1024 * 1024;
     private static final Timer TIMEOUTS = new Timer("srx-export-timeout", true);
+    // 串行交付只需一个读取线程，另一个保留给上次超时的系统调用尚未返回的情况。
+    private static final ThreadPoolExecutor READERS = new ThreadPoolExecutor(
+            0, 2, 30, TimeUnit.SECONDS, new SynchronousQueue<>());
+    private static final Set<String> READING = ConcurrentHashMap.newKeySet();
     final ExportRegistry registry;
     final String id;
     private final int uid;
@@ -160,11 +172,48 @@ final class ExportFiles {
                 || !version.equals(file.getString("version"))) throw new IOException("changed");
     }
 
-    static byte[] hash(FileDescriptor fd) throws Exception {
+    static byte[] hash(FileDescriptor fd, JSONObject file) throws Exception {
+        String version = file.getString("version");
+        String mime = file.getString("mime");
+        if (!READING.add(version)) throw new TimeoutException("read_pending");
+        ParcelFileDescriptor copy;
+        try {
+            copy = ParcelFileDescriptor.dup(fd);
+        } catch (IOException e) {
+            READING.remove(version);
+            throw e;
+        }
+        FutureTask<byte[]> task = new FutureTask<>(() -> digest(copy.getFileDescriptor(), mime));
+        try {
+            READERS.execute(() -> {
+                // 取消不能保证中断内核读取，FD 必须由实际读取线程在返回后释放。
+                try (ParcelFileDescriptor owned = copy) {
+                    task.run();
+                } catch (IOException e) {
+                    android.util.Log.w("SRXExport", "close reader", e);
+                } finally {
+                    READING.remove(version);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            READING.remove(version);
+            copy.close();
+            throw new TimeoutException("read_capacity");
+        }
+        try {
+            return task.get(120, TimeUnit.SECONDS);
+        } finally {
+            task.cancel(true);
+        }
+    }
+
+    private static byte[] digest(FileDescriptor fd, String mime) throws Exception {
+        if (!ExportMedia.matches(fd, mime)) return null;
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         byte[] buf = new byte[262144];
         long length = Os.fstat(fd).st_size;
         for (long offset = 0; offset < length;) {
+            if (Thread.interrupted()) throw new InterruptedException();
             int n = Os.pread(fd, buf, 0, (int) Math.min(length - offset, buf.length), offset);
             if (n <= 0) throw new IOException("short_read");
             sha.update(buf, 0, n);

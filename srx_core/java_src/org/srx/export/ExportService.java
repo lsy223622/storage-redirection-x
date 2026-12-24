@@ -82,7 +82,7 @@ public final class ExportService {
     private static void verifyCopy(ExportFiles files, JSONObject file, int uid,
                                    FileDescriptor fd, byte[] copied) throws Exception {
         if (!hex(copied).equals(file.getString("digest"))
-                || !MessageDigest.isEqual(copied, ExportFiles.hash(fd))) throw new IOException("digest");
+                || !MessageDigest.isEqual(copied, ExportFiles.hash(fd, file))) throw new IOException("digest");
         if (files.hasWriter(file)) throw new IOException("writer");
         files.verify(fd, file);
         Os.close(files.open(file));

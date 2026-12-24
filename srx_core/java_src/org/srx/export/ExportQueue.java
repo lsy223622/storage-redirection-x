@@ -12,6 +12,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 final class ExportQueue {
     private final Map<String, String> observations = new HashMap<>();
@@ -30,8 +31,8 @@ final class ExportQueue {
     private static String digest(ExportFiles files, JSONObject file) throws Exception {
         FileDescriptor fd = files.open(file);
         try {
-            if (!ExportMedia.matches(fd, file.getString("mime"))) return null;
-            byte[] hash = ExportFiles.hash(fd);
+            byte[] hash = ExportFiles.hash(fd, file);
+            if (hash == null) return null;
             files.verify(fd, file);
             return ExportRegistry.hex(hash);
         } finally {
@@ -94,26 +95,34 @@ final class ExportQueue {
                 observations.remove(path);
                 continue;
             }
-            if (task != null && !boot.equals(task.getString("boot"))) {
-                if (!resume(files, task, file)) {
-                    task.put("conflict", true);
+            ExportService.Retry read = retries.get(version);
+            if (read != null && read.waiting()) continue;
+            try {
+                if (task != null && !boot.equals(task.getString("boot"))) {
+                    if (!resume(files, task, file)) {
+                        task.put("conflict", true);
+                        changed = true;
+                        continue;
+                    }
+                    task.put("version", version).put("boot", boot);
                     changed = true;
-                    continue;
                 }
-                task.put("version", version).put("boot", boot);
-                changed = true;
-            }
-            if (task == null || !version.equals(task.getString("version"))) {
-                if (task != null && task.has("uri")) {
-                    task.put("conflict", true);
+                if (task == null || !version.equals(task.getString("version"))) {
+                    if (task != null && task.has("uri")) {
+                        task.put("conflict", true);
+                        changed = true;
+                        continue;
+                    }
+                    if (admitted >= 8) continue;
+                    admitted++;
+                    task = enqueue(files, file);
+                    queue.put(path, task);
                     changed = true;
-                    continue;
                 }
-                if (admitted >= 8) continue;
-                admitted++;
-                task = enqueue(files, file);
-                queue.put(path, task);
-                changed = true;
+                retries.remove(version);
+            } catch (TimeoutException e) {
+                defer(version, e);
+                continue;
             }
             if (!task.optBoolean("invalid")
                     && task.getString("target").equals(file.getString("target"))) {
@@ -151,6 +160,7 @@ final class ExportQueue {
             for (Iterator<String> it = queue.keys(); it.hasNext();) {
                 active.add(queue.getJSONObject(it.next()).optString("task"));
             }
+            active.addAll(observations.values());
             retries.keySet().retainAll(active);
         }
         // 连续新增文件时仍给到期任务机会，连续失败也不能独占队列。
